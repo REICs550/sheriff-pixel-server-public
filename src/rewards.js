@@ -13,6 +13,7 @@ const DEFAULTS = {
   perAddressDailyKoinu: 1 * KOINU,
   globalDailyKoinu: 20 * KOINU,
   mode: process.env.PAYOUT_MODE || 'immediate', // immediate | batch | manual
+  arcadeRunsPerAddressDaily: 10, arcadeRunsGlobalDaily: 60, // pay-to-play caps (each run already cost the player the fee)
   statePath: null,
   validateAddress: isTestnetAddress, // swapped for EVM check when PAYOUT_BACKEND=dogeos
   normalizeAddress: a => a,
@@ -30,8 +31,8 @@ function createRewards(opts = {}) {
   const dayKey = () => new Date(now()).toISOString().slice(0, 10);
   const day = () => (st.days[dayKey()] ||= { total: 0, byAddr: {} });
 
-  function newSession() {
-    const p = JSON.stringify({ sid: b64u(crypto.randomBytes(12)), iat: now() });
+  function newSession(extra = {}) {
+    const p = JSON.stringify({ sid: b64u(crypto.randomBytes(12)), iat: now(), ...extra });
     const payload = b64u(p);
     return { token: payload + '.' + sign(cfg.secret, payload), serverStart: JSON.parse(p).iat, expiresAt: JSON.parse(p).iat + cfg.tokenTtlMs };
   }
@@ -78,6 +79,47 @@ function createRewards(opts = {}) {
     persist();
     return publicItem(item);
   }
+  // ---- SheriffArcade pay-to-play (DogeOS testnet): run must exist on-chain, belong to player, be open ----
+  async function checkRun(arcade, runId, player) {
+    if (typeof runId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(runId)) throw err('bad_run_id');
+    if (!cfg.validateAddress(player)) throw err('bad_address');
+    const r = await arcade.getRun(runId);
+    if (!r.player || /^0x0{40}$/i.test(r.player)) throw err('run_not_found');
+    if (r.player.toLowerCase() !== player.toLowerCase()) throw err('run_wrong_player');
+    if (r.settled || st.usedRuns?.[runId]) throw err('run_settled');
+    if (r.chainNow > r.expiresAt) throw err('run_expired');
+    return r;
+  }
+  async function newArcadeSession(arcade, body) {
+    const { runId, player } = body || {}; const rid = typeof runId === 'number' ? String(runId) : runId;
+    const r = await checkRun(arcade, rid, player);
+    const s = newSession({ runId: rid, player: cfg.normalizeAddress(player) });
+    return { ...s, runId: rid, runExpiresAt: r.expiresAt };
+  }
+  async function claimArcade(body, arcade) {
+    const { token, score, colors, timeMs, noDamage, inputLog } = body || {};
+    const p = verifyToken(token); if (!p.runId) throw err('not_arcade_token');
+    if (st.usedRuns?.[p.runId]) throw err('run_settled');
+    if (!Number.isInteger(colors) || colors < 0 || colors > cfg.maxColors) throw err('implausible_colors');
+    if (!Number.isFinite(timeMs) || timeMs < cfg.minCompletionMs) throw err('too_fast');
+    if (timeMs > now() - p.iat + cfg.clockSlackMs) throw err('time_mismatch');
+    if (score !== undefined && (!Number.isFinite(score) || score < 0 || score > 100000)) throw err('implausible_score');
+    if (inputLog !== undefined && (!Array.isArray(inputLog) || inputLog.length > 20000)) throw err('bad_input_log');
+    if (body.address !== undefined && String(body.address).toLowerCase() !== p.player.toLowerCase()) throw err('run_wrong_player');
+    await checkRun(arcade, p.runId, p.player); // re-check on-chain right before resolving
+    const n = (colors >= cfg.maxColors ? 1 : 0) + (noDamage ? 1 : 0) + (timeMs <= cfg.starTimeLimitMs ? 1 : 0);
+    const d = day(); const addr = p.player;
+    if ((d.runsByAddr ||= {})[addr] >= cfg.arcadeRunsPerAddressDaily) throw err('address_daily_cap');
+    if ((d.runs || 0) >= cfg.arcadeRunsGlobalDaily) throw err('global_budget_exhausted');
+    (st.usedRuns ||= {})[p.runId] = now(); st.used[p.sid] = now(); d.runsByAddr[addr] = (d.runsByAddr[addr] || 0) + 1; d.runs = (d.runs || 0) + 1;
+    const item = { id: p.sid, runId: p.runId, address: addr, stars: n, colors, timeMs, at: now(), status: 'resolving' };
+    (st.arcade ||= []).push(item); persist();
+    try { const r = await arcade.complete(p.runId, n); Object.assign(item, { status: 'sent', txid: r.txid, url: r.url, rewardWei: r.rewardWei }); }
+    catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[p.runId]; d.runsByAddr[addr]--; d.runs--; }
+    persist();
+    return { id: item.id, runId: item.runId, status: item.status, stars: n, address: addr, txid: item.txid, url: item.url,
+      amountDoge: item.rewardWei ? Number(BigInt(item.rewardWei) / 10n ** 12n) / 1e6 : undefined, error: item.error };
+  }
   async function settle(items, payer) {
     try {
       // merge per address for batching
@@ -95,7 +137,7 @@ function createRewards(opts = {}) {
   }
   function reject(ids) { const r = st.queue.filter(q => ids.includes(q.id)); r.forEach(i => { const d = st.days[new Date(i.at).toISOString().slice(0,10)]; if (d) { d.total -= i.koinu; d.byAddr[i.address] -= i.koinu; } }); st.queue = st.queue.filter(q => !ids.includes(q.id)); persist(); return r.length; }
   const publicItem = i => ({ id: i.id, status: i.status, amountDoge: i.koinu / KOINU, stars: i.stars, address: i.address, txid: i.txid, url: i.url, error: i.error });
-  return { cfg, newSession, verifyToken, computeReward, claim, flush, reject, state: () => st, setMode: m => { cfg.mode = m; } };
+  return { cfg, newSession, newArcadeSession, claimArcade, verifyToken, computeReward, claim, flush, reject, state: () => st, setMode: m => { cfg.mode = m; } };
 }
 function err(code) { const e = new Error(code); e.code = code; return e; }
 module.exports = { createRewards };

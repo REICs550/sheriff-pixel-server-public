@@ -236,7 +236,7 @@ const NOISE = [0, 1, 2, 3].map(() => { const c = document.createElement('canvas'
 let state = 'title', paused = false, T = 0, time = 0, camX = 0, shake = 0, flashFx = 0, introT = 0, endT = 0, overT = 0;
 let player, hat, orbs, jars, bandits, parts, texts, flags, saved, jarsFreed, hearts, damaged, cheerD, checkpoint, sd, endStats, cheerMarks, hintJar, tumble;
 function startGame() {
-  setPaused(false); if (window.SheriffRewards) window.SheriffRewards.onStart();
+  setPaused(false); if (window.SheriffRewards && window.SheriffRewards.onStart() === false) return;
   state = 'play'; time = 0; camX = 0; introT = 0; shake = 0; flashFx = 0;
   player = { x: 30, y: GY - 16, w: 12, h: 16, vx: 0, vy: 0, face: 1, onGround: true, coy: 0, jbuf: 0, inv: 0, lock: 0, flashCd: 0, anim: 0, dizzy: 0 };
   hat = null; parts = []; texts = []; saved = 0; jarsFreed = 0; hearts = 3; damaged = false; cheerD = 0; cheerMarks = 0; hintJar = false;

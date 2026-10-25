@@ -1,16 +1,21 @@
 const express = require('express'); const path = require('path'); const fs = require('fs');
 const { createRewards } = require('./rewards');
 
-function createApp({ rewards, payer, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
+function createApp({ rewards, payer, arcade, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
   const app = express(); app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false); app.use(express.json({ limit: '256kb' }));
   app.use((req, res, next) => { res.set('Access-Control-Allow-Origin', cors); res.set('Access-Control-Allow-Headers', 'content-type,authorization'); if (req.method === 'OPTIONS') return res.sendStatus(204); next(); });
   // naive per-IP rate limit
   const hits = new Map();
   app.use((req, res, next) => { const k = req.ip + req.path; const t = Date.now(); const a = (hits.get(k) || []).filter(x => t - x < 60000); a.push(t); hits.set(k, a); if (a.length > 30) return res.status(429).json({ ok: false, error: 'rate_limited' }); next(); });
   app.get('/health', (req, res) => res.json({ ok: true, network, mode: rewards.cfg.mode }));
-  app.post('/session', (req, res) => res.json({ ok: true, ...rewards.newSession() }));
+  const fail = (res, e) => res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' });
+  if (arcade) app.get('/arcade', (req, res) => res.json({ ok: true, network, address: arcade.address() }));
+  app.post('/session', async (req, res) => {
+    if (!arcade) return res.json({ ok: true, ...rewards.newSession() });
+    try { res.json({ ok: true, ...(await rewards.newArcadeSession(arcade, req.body)) }); } catch (e) { fail(res, e); }
+  });
   app.post('/claim', async (req, res) => {
-    try { res.json({ ok: true, network, ...(await rewards.claim(req.body, payer)) }); }
+    try { res.json({ ok: true, network, ...(arcade ? await rewards.claimArcade(req.body, arcade) : await rewards.claim(req.body, payer)) }); }
     catch (e) { res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' }); }
   });
   const admin = (req, res, next) => (adminToken && req.get('authorization') === 'Bearer ' + adminToken) ? next() : res.status(401).json({ ok: false });
@@ -36,10 +41,11 @@ if (require.main === module) {
     payer = outs => wallet.pay(outs, { dryRun: process.env.DRY_RUN === '1' });
   } else throw new Error('unknown PAYOUT_BACKEND ' + backend);
   const rewards = createRewards({ statePath: path.join(__dirname, '..', 'data', `state-${backend}.json`), ...extra });
-  const app = createApp({ rewards, payer, network });
+  const arcade = backend === 'dogeos' && process.env.ARCADE !== '0' ? require('./arcade').createArcadeChain() : undefined;
+  const app = createApp({ rewards, payer, arcade, network });
   if (process.env.SERVE_GAME !== '0') app.use('/', express.static(path.join(__dirname, '..', 'game')));
   if (rewards.cfg.mode === 'batch') setInterval(() => rewards.flush(payer).catch(() => {}), +(process.env.BATCH_INTERVAL_MS || 600000));
   const port = +(process.env.PORT || 8787);
-  app.listen(port, () => console.log(`sheriff-rewards (TESTNET, ${network}) on :${port} mode=${rewards.cfg.mode} hot wallet=${w.address}`));
+  app.listen(port, () => console.log(`sheriff-rewards (TESTNET, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=' + arcade.address() : ''} hot wallet=${w.address}`));
 }
 module.exports = { createApp };

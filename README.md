@@ -59,3 +59,10 @@ Select with `PAYOUT_BACKEND=dogeos` (default stays `l1` = Dogecoin L1 testnet).
 - Game: address field accepts 0x addresses; tx links open Blockscout.
 - Tests: `npm test` (22 unit), `npm run test:e2e` (manual mode, dogeos backend by default; `E2E_BACKEND=l1` for the old one).
 - Fund via the DogeOS testnet faucet, then `npm run wallet:dogeos`.
+
+## Pay-to-play dApp (SheriffArcade, DogeOS Chikyu TESTNET)
+- Contract `contracts/SheriffArcade.sol` — compile/deploy: `node scripts/arcade-contract.js [--deploy]` (deployment in contracts/build/arcade-deployment.json).
+- Settings: entry fee 1 test DOGE; reward 1.5 + 0.1/star (max 3 stars), capped at 2; run TTL 30 min; each entry reserves 2 DOGE (entry refused if pool can't cover).
+- Backend: `/session {runId, player}` checks the run on-chain; `/claim` validates score and calls `complete(runId, stars)`. Caps: 10 runs/address/day, 60/day global.
+- Page: `scripts/build-dapp-page.py URL out.html` after `python3 game/build_single.py dapp-client.js sheriff_pixel_dapp_single.html`.
+- Tests: `npm test` (includes ganache contract + backend tests); live: `node e2e/live-dapp.js`, `node e2e/dapp-edge.js`.

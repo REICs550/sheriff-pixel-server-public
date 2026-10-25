@@ -1,9 +1,12 @@
-import base64,json,os
+import base64,json,os,sys
+# usage: build_single.py [client.js] [out.html]   (default: rewards-client.js -> sheriff_pixel_rewards_single.html)
 d=os.path.dirname(os.path.abspath(__file__));A=os.path.join(d,'assets')
+client=sys.argv[1] if len(sys.argv)>1 else 'rewards-client.js'
+out=sys.argv[2] if len(sys.argv)>2 else 'sheriff_pixel_rewards_single.html'
 data={}
 for f in sorted(os.listdir(A)):
     n,ext=os.path.splitext(f);mime={'.wav':'audio/wav','.jpg':'image/jpeg'}[ext]
     data[n]='data:%s;base64,'%mime+base64.b64encode(open(os.path.join(A,f),'rb').read()).decode()
-html=open(os.path.join(d,'index.html')).read();js=open(os.path.join(d,'rewards-client.js')).read()+'\n'+open(os.path.join(d,'game.js')).read()
+html=open(os.path.join(d,'index.html')).read();js=open(os.path.join(d,client)).read()+'\n'+open(os.path.join(d,'game.js')).read()
 html=html.replace('<script src="rewards-client.js"></script>\n','').replace('<!--ASSETS--><script src="game.js"></script>','<script>window.ASSET_DATA='+json.dumps(data)+';</script>\n<script>\n'+js+'\n</script>')
-open(os.path.join(d,'sheriff_pixel_rewards_single.html'),'w').write(html);print(len(html))
+open(os.path.join(d,out),'w').write(html);print(out,len(html))
