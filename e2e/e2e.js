@@ -1,8 +1,9 @@
 // End-to-end: real server (manual-approval mode, so no chain spend) + headless Chromium playing the game copy.
 const { chromium } = require('playwright'); const { spawn } = require('child_process'); const path = require('path');
-const doge = require('../src/doge');
+const doge = require('../src/doge'); const { ethers } = require('ethers');
+const BACKEND = process.env.E2E_BACKEND || 'dogeos';
 (async () => {
-  const port = 8799; const env = { ...process.env, PORT: port, PAYOUT_MODE: 'manual', ADMIN_TOKEN: 'e2e', SESSION_SECRET: 'e2e' };
+  const port = 8799; const env = { ...process.env, PORT: port, PAYOUT_MODE: 'manual', ADMIN_TOKEN: 'e2e', SESSION_SECRET: 'e2e', PAYOUT_BACKEND: BACKEND };
   const srv = spawn('node', ['src/server.js'], { cwd: path.join(__dirname, '..'), env, stdio: 'inherit' });
   await new Promise(r => setTimeout(r, 1500));
   const b = await chromium.launch(); const p = await b.newPage(); let ok = false;
@@ -14,7 +15,7 @@ const doge = require('../src/doge');
     await p.waitForTimeout(66000);
     await p.evaluate(() => { window.__game.debugGive(45); window.__game.debugFinish(); });
     await p.waitForSelector('#rw.on', { timeout: 8000 });
-    const addr = doge.addressOf(doge.newKeyPair());
+    const addr = BACKEND === 'dogeos' ? ethers.Wallet.createRandom().address : doge.addressOf(doge.newKeyPair());
     await p.fill('#rwaddr', addr); await p.click('#rwgo');
     await p.waitForFunction(() => /tDOGE|Not paid|Error/.test(document.getElementById('rwmsg').textContent), null, { timeout: 15000 });
     const msg = await p.textContent('#rwmsg'); console.log('claim UI result:', msg);

@@ -1,16 +1,16 @@
 const express = require('express'); const path = require('path'); const fs = require('fs');
 const { createRewards } = require('./rewards');
 
-function createApp({ rewards, payer, adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
-  const app = express(); app.use(express.json({ limit: '256kb' }));
+function createApp({ rewards, payer, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
+  const app = express(); app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false); app.use(express.json({ limit: '256kb' }));
   app.use((req, res, next) => { res.set('Access-Control-Allow-Origin', cors); res.set('Access-Control-Allow-Headers', 'content-type,authorization'); if (req.method === 'OPTIONS') return res.sendStatus(204); next(); });
   // naive per-IP rate limit
   const hits = new Map();
   app.use((req, res, next) => { const k = req.ip + req.path; const t = Date.now(); const a = (hits.get(k) || []).filter(x => t - x < 60000); a.push(t); hits.set(k, a); if (a.length > 30) return res.status(429).json({ ok: false, error: 'rate_limited' }); next(); });
-  app.get('/health', (req, res) => res.json({ ok: true, network: 'dogecoin-testnet', mode: rewards.cfg.mode }));
+  app.get('/health', (req, res) => res.json({ ok: true, network, mode: rewards.cfg.mode }));
   app.post('/session', (req, res) => res.json({ ok: true, ...rewards.newSession() }));
   app.post('/claim', async (req, res) => {
-    try { res.json({ ok: true, network: 'dogecoin-testnet', ...(await rewards.claim(req.body, payer)) }); }
+    try { res.json({ ok: true, network, ...(await rewards.claim(req.body, payer)) }); }
     catch (e) { res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' }); }
   });
   const admin = (req, res, next) => (adminToken && req.get('authorization') === 'Bearer ' + adminToken) ? next() : res.status(401).json({ ok: false });
@@ -23,15 +23,23 @@ function createApp({ rewards, payer, adminToken = process.env.ADMIN_TOKEN, cors 
 }
 
 if (require.main === module) {
-  const wallet = require('./wallet');
-  const w = wallet.ensureWallet();
+  const backend = process.env.PAYOUT_BACKEND || 'l1'; // l1 (Dogecoin L1 testnet) | dogeos (DogeOS Chikyu testnet)
   fs.mkdirSync(path.join(__dirname, '..', 'data'), { recursive: true });
-  const rewards = createRewards({ statePath: path.join(__dirname, '..', 'data', 'state.json') });
-  const payer = outs => wallet.pay(outs, { dryRun: process.env.DRY_RUN === '1' });
-  const app = createApp({ rewards, payer });
+  let w, payer, network, extra = {};
+  if (backend === 'dogeos') {
+    const d = require('./dogeos'); w = { address: d.publicAddress() }; network = 'dogeos-chikyu-testnet';
+    extra = { validateAddress: d.isEvmAddress, normalizeAddress: d.normalize };
+    const real = process.env.PAYOUT_VIA === 'direct' ? d.createPayer() : d.createContractPayer();
+    payer = process.env.DRY_RUN === '1' ? async outs => ({ txid: 'dry-run', dryRun: true, outs }) : real;
+  } else if (backend === 'l1') {
+    const wallet = require('./wallet'); w = wallet.ensureWallet(); network = 'dogecoin-testnet';
+    payer = outs => wallet.pay(outs, { dryRun: process.env.DRY_RUN === '1' });
+  } else throw new Error('unknown PAYOUT_BACKEND ' + backend);
+  const rewards = createRewards({ statePath: path.join(__dirname, '..', 'data', `state-${backend}.json`), ...extra });
+  const app = createApp({ rewards, payer, network });
   if (process.env.SERVE_GAME !== '0') app.use('/', express.static(path.join(__dirname, '..', 'game')));
   if (rewards.cfg.mode === 'batch') setInterval(() => rewards.flush(payer).catch(() => {}), +(process.env.BATCH_INTERVAL_MS || 600000));
   const port = +(process.env.PORT || 8787);
-  app.listen(port, () => console.log(`sheriff-rewards (TESTNET) on :${port} mode=${rewards.cfg.mode} hot wallet=${w.address}`));
+  app.listen(port, () => console.log(`sheriff-rewards (TESTNET, ${network}) on :${port} mode=${rewards.cfg.mode} hot wallet=${w.address}`));
 }
 module.exports = { createApp };

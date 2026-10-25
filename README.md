@@ -39,3 +39,23 @@ Then point the game at it with `?rewards=` (only in a test copy).
 
 ## What a mainnet switch would require (NOT implemented)
 Legal/compliance review (paying money for game results can be gambling/sweepstakes/money-transmission depending on jurisdiction; tax/KYC thresholds; ToS & age gating) · real anti-cheat (server-side replay of the input log or authoritative game server, account/identity, captcha, device/IP reputation) · persistent atomic DB · key custody (HSM/KMS or custodial payout API, small hot-wallet float with alerts, cold reserve) · mainnet params added deliberately (pubKeyHash 0x1e, wif 0x9e) plus a paid, reliable node/API · monitoring, fee management, kill switch, and keeping manual approval on initially.
+
+## DogeOS Chikyu TESTNET backend (EVM zk-rollup) — TESTNET ONLY
+
+Select with `PAYOUT_BACKEND=dogeos` (default stays `l1` = Dogecoin L1 testnet).
+
+| | |
+|---|---|
+| Chain ID | 6281971 (every send checks `eth_chainId`; any other chain is refused) |
+| RPC | https://rpc.testnet.dogeos.com/ (`DOGEOS_RPC_URL`) |
+| Gas token | DOGE, 18 decimals (internal amounts stay in 1e-8 units, ×1e10 → wei) |
+| Explorers | https://blockscout.testnet.dogeos.com (tx links) · https://dogeos-testnet.l2scan.co |
+
+- Hot wallet: `.secrets/dogeos-wallet.json` (0600, gitignored). Public address in `DOGEOS_HOT_ADDRESS.txt`. Test recipient: `.secrets/dogeos-recipient.json`.
+- Player addresses must be `0x` + 40 hex (EIP-55 checksum enforced when mixed case); stored checksummed so caps can't be dodged via case.
+- immediate/batch/manual modes unchanged; batch sends one native transfer per address, sequentially, with locally managed nonces (payouts serialized). Each claim gets its own tx hash + Blockscout link.
+- `npm run start:dogeos` · `npm run wallet:dogeos` · `npm run payout:test:dogeos [0.1]` (no-op if unfunded) · `DRY_RUN=1` supported.
+- Optional contract: `contracts/RewardPool.sol` (owner-only payout, per-address daily cap, constructor rejects chainid ≠ 6281971). `npm run contract:dogeos` compiles via solc-js; `-- --deploy` deploys only if the hot wallet is funded.
+- Game: address field accepts 0x addresses; tx links open Blockscout.
+- Tests: `npm test` (22 unit), `npm run test:e2e` (manual mode, dogeos backend by default; `E2E_BACKEND=l1` for the old one).
+- Fund via the DogeOS testnet faucet, then `npm run wallet:dogeos`.

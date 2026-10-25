@@ -14,6 +14,8 @@ const DEFAULTS = {
   globalDailyKoinu: 20 * KOINU,
   mode: process.env.PAYOUT_MODE || 'immediate', // immediate | batch | manual
   statePath: null,
+  validateAddress: isTestnetAddress, // swapped for EVM check when PAYOUT_BACKEND=dogeos
+  normalizeAddress: a => a,
 };
 
 const b64u = b => Buffer.from(b).toString('base64url');
@@ -51,7 +53,7 @@ function createRewards(opts = {}) {
 
   /** Validate and record a claim. Returns {status, amount, ...}. Throws err(code) on rejection. */
   async function claim(body, payer) {
-    const { token, score, colors, timeMs, address, noDamage, inputLog } = body || {};
+    const { token, score, colors, timeMs, noDamage, inputLog } = body || {};
     const p = verifyToken(token);
     if (!Number.isInteger(colors) || colors < 0 || colors > cfg.maxColors) throw err('implausible_colors');
     if (!Number.isFinite(timeMs) || timeMs < cfg.minCompletionMs) throw err('too_fast');
@@ -59,7 +61,8 @@ function createRewards(opts = {}) {
     if (timeMs > elapsed + cfg.clockSlackMs) throw err('time_mismatch'); // game clock can't run ahead of the server
     if (score !== undefined && (!Number.isFinite(score) || score < 0 || score > 100000)) throw err('implausible_score');
     if (inputLog !== undefined && (!Array.isArray(inputLog) || inputLog.length > 20000)) throw err('bad_input_log');
-    if (!isTestnetAddress(address)) throw err('bad_address');
+    if (!cfg.validateAddress(body.address)) throw err('bad_address');
+    const address = cfg.normalizeAddress(body.address);
     const { stars: n, koinu } = computeReward({ colors, timeMs, noDamage: !!noDamage });
     const d = day();
     const addrSoFar = d.byAddr[address] || 0;
@@ -80,7 +83,7 @@ function createRewards(opts = {}) {
       // merge per address for batching
       const outs = {}; items.forEach(i => outs[i.address] = (outs[i.address] || 0) + i.koinu);
       const r = await payer(Object.entries(outs).map(([address, value]) => ({ address, value })));
-      items.forEach(i => { i.status = 'sent'; i.txid = r.txid; i.url = r.url; });
+      items.forEach(i => { const t = (r.txs || []).find(x => x.address === i.address) || r; i.status = 'sent'; i.txid = t.txid; i.url = t.url; });
       st.queue = st.queue.filter(q => !items.includes(q)); st.paid.push(...items);
     } catch (e) { items.forEach(i => { i.status = 'failed'; i.error = e.message; }); }
     persist(); return items;
