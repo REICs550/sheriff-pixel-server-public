@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Sheriff Pixel: Sunset Showdown — Pixel Gulch</title>
+<style>
+html,body{margin:0;height:100%;background:#1b1424;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#game{image-rendering:pixelated;image-rendering:crisp-edges;background:#000;box-shadow:0 0 40px #0008}
+#touch{position:fixed;inset:0;pointer-events:none;display:none}
+#touch.on{display:block}
+.tb{position:absolute;pointer-events:auto;border-radius:50%;background:rgba(255,255,255,.18);border:3px solid rgba(255,255,255,.55);color:#fff;font:bold 15px "Courier New",monospace;display:flex;align-items:center;justify-content:center;text-shadow:0 2px 0 #0008;touch-action:none}
+.tb.down{background:rgba(255,158,199,.55);transform:scale(.94)}
+#bl{left:max(14px,env(safe-area-inset-left));bottom:18px;width:70px;height:70px}
+#br{left:calc(max(14px,env(safe-area-inset-left)) + 84px);bottom:18px;width:70px;height:70px}
+#bj{right:max(14px,env(safe-area-inset-right));bottom:18px;width:78px;height:78px}
+#bf{right:calc(max(14px,env(safe-area-inset-right)) + 90px);bottom:22px;width:64px;height:64px;font-size:12px}
+#bh{right:calc(max(14px,env(safe-area-inset-right)) + 40px);bottom:104px;width:58px;height:58px;font-size:12px}
+#bp{right:max(10px,env(safe-area-inset-right));top:10px;width:42px;height:42px;border-radius:10px}
+#pause{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:rgba(27,20,36,.55)}
+#pause.on{display:flex}
+#pause button{font:bold 20px "Courier New",monospace;padding:12px 28px;border-radius:10px;border:3px solid #fff;background:#ff7fae;color:#1b1424;min-width:220px}
+#pause h1{font:bold 34px "Courier New",monospace;color:#ffe29a;text-shadow:3px 3px 0 #7d1f30;margin:0 0 8px}
+#pause p{color:#fff;font:14px "Courier New",monospace;margin:0;text-align:center;line-height:1.5}
+</style></head><body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="touch">
+ <div class="tb" id="bl" data-a="left">◀</div><div class="tb" id="br" data-a="right">▶</div>
+ <div class="tb" id="bj" data-a="jump">JUMP</div><div class="tb" id="bf" data-a="flash">FLASH</div>
+ <div class="tb" id="bh" data-a="hat">HAT</div><div class="tb" id="bp" data-a="pause">❚❚</div>
+</div>
+<div id="pause"><h1>PAUSED</h1>
+ <button id="resume">▶ RESUME</button><button id="restart">↻ RESTART</button><button id="mute">♪ SOUND: ON</button>
+ <p>Move ←→/A D · Jump Space/W/Z · Flash X/J · Hat C/K<br>Pause P/Esc · Restart R · Mute M</p></div>
+<script src="rewards-client.js"></script>
+<!--ASSETS--><script src="game.js"></script>
+</body></html>

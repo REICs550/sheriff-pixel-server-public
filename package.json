@@ -1,0 +1,28 @@
+{
+  "name": "sheriff-rewards",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/",
+    "test:e2e": "node e2e/e2e.js",
+    "wallet": "node scripts/wallet-info.js",
+    "payout:test": "node scripts/test-payout.js",
+    "build:game": "python3 game/build_single.py"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "bitcoinjs-lib": "^7.0.4",
+    "ecpair": "^3.0.2",
+    "express": "^5.3.0",
+    "tiny-secp256k1": "^2.2.4"
+  },
+  "devDependencies": {
+    "playwright": "^1.64.1"
+  },
+  "private": true
+}
