@@ -6,5 +6,8 @@ arc=json.load(open(os.path.join(d,'contracts','build','arcade-deployment.json'))
 h=open(os.path.join(d,'game','sheriff_pixel_dapp_single.html')).read()
 inj='<script>window.REWARDS_API=%s;window.REWARDS_API_JSON="rewards-api.json";window.ARCADE_ADDRESS=%s;window.DOGEOS_CLIENT_ID=%s;</script>\n'%(json.dumps(api),json.dumps(arc),json.dumps(os.environ.get('DOGEOS_CLIENT_ID','')))
 h=h.replace('<title>Sheriff Pixel: Sunset Showdown \u2014 Pixel Gulch</title>','<title>Sheriff Pixel \u2014 TESTNET pay-to-play (DogeOS)</title>',1)
+lib=open(os.path.join(d,'node_modules','ethers','dist','ethers.umd.min.js')).read()+'\n'+open(os.path.join(d,'src','owner-proof.js')).read()
+assert '</script' not in lib.lower()
+inj+='<script>'+lib+'</script>\n'  # ethers (verifyMessage) + wallet re-verification helper
 i=h.index('<script');h=h[:i]+inj+h[i:]
 open(out,'w').write(h);print(out,len(h))

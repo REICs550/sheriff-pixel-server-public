@@ -18,6 +18,11 @@ function createApp({ rewards, payer, arcade, network = 'dogecoin-testnet', admin
     if (!arcade) return res.json({ ok: true, ...rewards.newSession() });
     try { res.json({ ok: true, ...(await rewards.newArcadeSession(arcade, req.body)) }); } catch (e) { fail(res, e); }
   });
+  if (arcade) { const seen = new Set(); const { verifyMessage } = require('ethers'); const op = require('./owner-proof');
+    app.post('/verify-owner', async (req, res) => { // optional server-side check of the page's wallet re-verification signature
+      const b = req.body || {}; if (!/^\d+$/.test(String(b.runId)) || typeof b.message !== 'string' || typeof b.signature !== 'string') return res.status(400).json({ ok: false, error: 'bad_request' });
+      try { res.json(await op.verifyServer(b, { verifyMessage, seen, getPlayer: async id => (await arcade.getRun(id)).player })); }
+      catch (e) { res.status(e.ownerProof ? 400 : 500).json({ ok: false, error: e.ownerProof || 'server_error' }); } }); }
   app.post('/claim', async (req, res) => {
     try { res.json({ ok: true, network, ...(arcade ? await rewards.claimArcade(req.body, arcade) : await rewards.claim(req.body, payer)) }); }
     catch (e) { res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' }); }
