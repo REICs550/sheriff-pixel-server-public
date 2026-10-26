@@ -14,7 +14,8 @@ const results = []; const ok = (name, pass, info = '') => { results.push({ name,
 const expected = (o, t, h) => { const tb = t <= 120 ? 0.6 : t >= 300 ? 0 : 0.6 * (300 - t) / 180; return Math.min(2, Math.max(0.5, 0.5 + 0.03 * o + tb - 0.2 * h)); };
 
 async function open(opts = {}) {
-  const st = Object.assign({ chain: '0x5fdaf3', switchOk: true, balance: null, sendReject: false, sign: 'ok', pending: null, runId: 4, wallet: true, apiDown: false, claim: null, providers: 0 }, opts);
+  const st = Object.assign({ chain: '0x5fdaf3', switchOk: true, balance: 5n * 10n ** 18n, // simulated balance (real test wallet is nearly empty)
+    sendReject: false, sign: 'ok', pending: null, runId: 4, wallet: true, apiDown: false, claim: null, providers: 0 }, opts);
   const b = await chromium.launch(); const ctx = await b.newContext(opts.mobile ? { ...devices['iPhone 13'] } : { viewport: { width: 1280, height: 800 } });
   const p = await ctx.newPage(); const errors = [], apiCalls = [], sent = [];
   p.on('console', m => { if (m.type() === 'error') errors.push(m.text() + ' @' + ((m.location() || {}).url || '').slice(0, 90)); }); p.on('pageerror', e => errors.push('pageerror: ' + e.message));
