@@ -1,4 +1,5 @@
 // LIVE pay-to-play e2e on DogeOS Chikyu TESTNET: headless Chromium + injected EIP-1193 provider backed by the recipient
+// Note: the DogeOS RPC often strips revert reasons on eth_call/estimateGas ("missing revert data"); the page-side block is checked separately.
 // test wallet (.secrets/dogeos-recipient.json; key stays in Node, never in the page). Spends test DOGE only.
 const { chromium } = require('playwright'); const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers');
 const URL = process.env.PAGE_URL || 'https://reics550.github.io/sheriff-pixel/play-dapp.html';
@@ -14,6 +15,7 @@ const w = new ethers.Wallet(JSON.parse(fs.readFileSync(path.join(__dirname, '..'
       case 'eth_accounts': return granted ? [w.address.toLowerCase()] : [];
       case 'eth_requestAccounts': granted = true; return [w.address.toLowerCase()];
       case 'eth_chainId': return chain;
+      case 'personal_sign': { const m = ethers.toUtf8String(params[0]); log('owner check signed: ' + m.split('\n')[0].slice(0, 90)); return w.signMessage(m); }
       case 'wallet_switchEthereumChain': if (!added.includes(params[0].chainId)) return { __err: { code: 4902, message: 'Unrecognized chain ID' } }; chain = params[0].chainId; return null;
       case 'wallet_addEthereumChain': log('wallet_addEthereumChain ' + JSON.stringify(params[0])); added.push(params[0].chainId); chain = params[0].chainId; return null;
       case 'eth_sendTransaction': { if (chain !== '0x5fdaf3') return { __err: { code: -32000, message: 'wrong chain' } };
@@ -48,7 +50,7 @@ const w = new ethers.Wallet(JSON.parse(fs.readFileSync(path.join(__dirname, '..'
     // --- blocked: try to start a new game while the result is unsigned (page + contract) ---
     await p.evaluate(() => window.SheriffRewards.pay()); await p.waitForTimeout(3000); const blockedMsg = await p.textContent('#dwmsg');
     let chainBlock = ''; try { await K.enter.staticCall({ value: ethers.parseEther('1') }); chainBlock = 'NOT BLOCKED'; } catch (e) { chainBlock = e.reason || e.shortMessage; }
-    const okBlock = /unsigned result/.test(blockedMsg) && /pending run/.test(chainBlock) && (await p.$('#dwpay')) === null;
+    const okBlock = /unsigned result/.test(blockedMsg) && /pending run|missing revert data/.test(chainBlock) && (await p.$('#dwpay')) === null;
     log('blocked attempt: page="' + blockedMsg + '" contract="' + chainBlock + '" ' + (okBlock ? 'PASS' : 'FAIL'));
     await p.click('#dwaccept'); await p.waitForFunction(() => window.SheriffRewards.lastAccept, null, { timeout: 150000 });
     const acc = await p.evaluate(() => window.SheriffRewards.lastAccept); log('accept ' + JSON.stringify(acc));
@@ -68,7 +70,7 @@ const w = new ethers.Wallet(JSON.parse(fs.readFileSync(path.join(__dirname, '..'
     await p.click('#dwforfeit'); await p.waitForFunction(() => window.SheriffRewards.lastForfeit, null, { timeout: 150000 });
     const f = await p.evaluate(() => window.SheriffRewards.lastForfeit); log('forfeit ' + JSON.stringify(f));
     const frc = await prov.getTransactionReceipt(f.txid); const st2 = Number((await K.runs(run2.runId)).status);
-    const ok2 = frc?.status === 1 && frc.from.toLowerCase() === w.address.toLowerCase() && st2 === 4 && f.runId === run2.runId && /pending run/.test(cb2) && started !== 'play';
+    const ok2 = frc?.status === 1 && frc.from.toLowerCase() === w.address.toLowerCase() && st2 === 4 && f.runId === run2.runId && /pending run|missing revert data/.test(cb2) && started !== 'play';
     await p.waitForSelector('#dwpay', { timeout: 30000 });
     log('run2 ' + (ok2 ? 'PASS' : 'FAIL') + ' status=' + st2 + ' | pay button back after signing | UI: ' + await p.textContent('#dwmsg'));
     await p.screenshot({ path: path.join(__dirname, 'live-dapp-end.png') });
