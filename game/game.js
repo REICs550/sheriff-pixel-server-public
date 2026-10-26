@@ -155,12 +155,12 @@ const NOISE = [0, 1, 2, 3].map(() => { const c = document.createElement('canvas'
 
 // ---------- state ----------
 let state = 'title', paused = false, T = 0, time = 0, camX = 0, shake = 0, flashFx = 0, introT = 0, endT = 0, overT = 0;
-let player, hat, orbs, jars, bandits, parts, texts, flags, saved, jarsFreed, hearts, damaged, cheerD, checkpoint, sd, endStats, cheerMarks, hintJar, tumble;
+let hits = 0, player, hat, orbs, jars, bandits, parts, texts, flags, saved, jarsFreed, hearts, damaged, cheerD, checkpoint, sd, endStats, cheerMarks, hintJar, tumble;
 function startGame() {
   setPaused(false); if (window.SheriffRewards && window.SheriffRewards.onStart() === false) return;
   state = 'play'; time = 0; camX = 0; introT = 0; shake = 0; flashFx = 0;
   player = { x: 30, y: GY - 16, w: 12, h: 16, vx: 0, vy: 0, face: 1, onGround: true, coy: 0, jbuf: 0, inv: 0, lock: 0, flashCd: 0, anim: 0, dizzy: 0 };
-  hat = null; parts = []; texts = []; saved = 0; jarsFreed = 0; hearts = 3; damaged = false; cheerD = 0; cheerMarks = 0; hintJar = false;
+  hat = null; parts = []; texts = []; saved = 0; jarsFreed = 0; hearts = 3; hits = 0; damaged = false; cheerD = 0; cheerMarks = 0; hintJar = false;
   orbs = ORB_POS.map(([x, y], i) => ({ x, y, got: false, c: SUNSET[i % SUNSET.length], ph: i * 0.7 }));
   jars = JAR_POS.map(([x, y], i) => ({ x, y, freed: false, i }));
   bandits = BAN_DEF.map(([a, b, y], i) => ({ x: (a + b) / 2, y, a, b, dir: i % 2 ? 1 : -1, stun: 0, gl: 0, anim: 0 }));
@@ -173,7 +173,7 @@ function addText(x, y, s, c = '#fff', sz = 8, life = 1.2) { texts.push({ x, y, s
 function burst(x, y, n, cols, sp = 120, g = 200, size = 2, life = 0.8) { for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, v = sp * (0.3 + Math.random()); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - sp * 0.3, g, life: life * (0.6 + Math.random() * 0.6), max: life, c: cols[i % cols.length], s: size }); } }
 function damage(knock) {
   const p = player; if (p.inv > 0 || state === 'over') return;
-  hearts--; damaged = true; p.inv = 1.5; shake = 0.35; play('hit', 0.7);
+  hearts--; hits++; damaged = true; p.inv = 1.5; shake = 0.35; play('hit', 0.7);
   burst(p.x + 6, p.y + 8, 10, ['#ffffff', '#9a9aa8', '#00ffff'], 90);
   if (knock) { p.vx = knock * 170; p.vy = -230; p.lock = 0.25; }
   if (hearts <= 0) { state = 'over'; overT = 0; play('lose', 0.7); music.pause(); if (window.SheriffRewards && window.SheriffRewards.onFail) window.SheriffRewards.onFail({ reason: 'died', balls: orbs.filter(o => o.got).length, time }); }
@@ -301,7 +301,7 @@ function newRound() { const s = sd; s.round++; s.ph = 'wait'; s.t = 0; s.wait = 
 function roundResult(won, msg, sub) { const s = sd; s.ph = 'result'; s.t = 0; s.won = won; s.msg = msg; s.sub = sub; if (!won) { play('lose', 0.5); player.dizzy = 1.9; shake = 0.3; } }
 function toEnd() {
   state = 'end'; endT = 0;
-  endStats = { saved, total: TOTAL, jars: jarsFreed, time, damaged, stars: [saved >= TOTAL, !damaged, time <= 180], completed: true, balls: orbs.filter(o => o.got).length, ballsTotal: ORB_POS.length };
+  endStats = { saved, total: TOTAL, jars: jarsFreed, time, damaged, stars: [saved >= TOTAL, !damaged, time <= 180], completed: true, bossDefeated: !!(sd && sd.pw >= 2), hits, balls: orbs.filter(o => o.got).length, ballsTotal: ORB_POS.length };
   if (window.SheriffRewards) window.SheriffRewards.onEnd(endStats);
 }
 // ---------- drawing ----------
@@ -561,5 +561,5 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 window.__game = { get state() { return state; }, get player() { return player; }, get saved() { return saved; }, get hearts() { return hearts; }, get jars() { return jarsFreed; }, get sd() { return sd; }, startGame, press, release,
-  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, debugFinish() { toEnd(); }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
+  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, debugFinish() { toEnd(); }, debugBeatBoss() { startShowdown(); sd.pw = 2; sd.ph = 'win'; toEnd(); }, debugHit() { player.inv = 0; damage(0); }, get hits() { return hits; }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
 })();

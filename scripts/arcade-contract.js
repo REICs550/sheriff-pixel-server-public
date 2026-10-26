@@ -7,9 +7,12 @@ function compile() {
   const errs = (out.errors || []).filter(e => e.severity === 'error'); if (errs.length) throw new Error(errs.map(e => e.formattedMessage).join('\n'));
   const c = out.contracts['SheriffArcade.sol'].SheriffArcade; return { abi: c.abi, bytecode: '0x' + c.evm.bytecode.object };
 }
-// v2: entry 1, finish reward 0.5 + 0.05 per ball (orb) collected, 30 orbs in the level -> max 2.0 (= cap). Fail/quit = fee forfeited.
-const CONFIG = { fee: ethers.parseEther('1'), base: ethers.parseEther('0.5'), perBall: ethers.parseEther('0.05'), maxBalls: 30, cap: ethers.parseEther('2'), ttl: 1800 };
-const ARGS = c => [c.fee, c.base, c.perBall, c.maxBalls, c.cap, c.ttl];
+// v3: entry 1. Reward on beating the boss = clamp(0.5 + 0.03/orb (30 orbs) + time bonus (0.6 at <=120s, linear to 0 at 300s)
+// - 0.2 per hit taken (max 2 hits; the 3rd hit ends the run), 0.5, 2.0). Min plausible time 60s. Unfinished runs expire after 30 min.
+const CONFIG = { entryFee: ethers.parseEther('1'), base: ethers.parseEther('0.5'), perOrb: ethers.parseEther('0.03'), maxTimeBonus: ethers.parseEther('0.6'),
+  hitPenalty: ethers.parseEther('0.2'), cap: ethers.parseEther('2'), parTime: 120, zeroTime: 300, minTime: 60, runTtl: 1800, maxOrbs: 30, maxHits: 2 };
+CONFIG.fee = CONFIG.entryFee; CONFIG.ttl = CONFIG.runTtl;
+const ARGS = c => [{ entryFee: c.entryFee, base: c.base, perOrb: c.perOrb, maxTimeBonus: c.maxTimeBonus, hitPenalty: c.hitPenalty, cap: c.cap, parTime: c.parTime, zeroTime: c.zeroTime, minTime: c.minTime, runTtl: c.runTtl, maxOrbs: c.maxOrbs, maxHits: c.maxHits }];
 module.exports = { compile, CONFIG, ARGS };
 if (require.main === module) (async () => {
   const c = compile(); fs.mkdirSync(B, { recursive: true }); fs.writeFileSync(path.join(B, 'SheriffArcade.json'), JSON.stringify(c, null, 1));
@@ -20,6 +23,6 @@ if (require.main === module) (async () => {
   const k = await new ethers.ContractFactory(c.abi, c.bytecode, w).deploy(...ARGS(CONFIG));
   await k.waitForDeployment(); const dt = k.deploymentTransaction(); const address = await k.getAddress();
   const prev = fs.existsSync(path.join(B, 'arcade-deployment.json')) && JSON.parse(fs.readFileSync(path.join(B, 'arcade-deployment.json'))).address;
-  fs.writeFileSync(path.join(B, 'arcade-deployment.json'), JSON.stringify({ chainId: 6281971, version: 2, address, previous: prev || undefined, deployTx: dt.hash, config: Object.fromEntries(Object.entries(CONFIG).map(([k, v]) => [k, v.toString()])), at: new Date().toISOString() }, null, 1));
+  fs.writeFileSync(path.join(B, 'arcade-deployment.json'), JSON.stringify({ chainId: 6281971, version: 3, address, previous: prev || undefined, deployTx: dt.hash, config: Object.fromEntries(Object.entries(ARGS(CONFIG)[0]).map(([k, v]) => [k, v.toString()])), at: new Date().toISOString() }, null, 1));
   console.log('deploy tx', dt.hash); console.log('deployed', address, d.EXPLORER + '/address/' + address);
 })().catch(e => { console.error(e.message); process.exit(1); });

@@ -13,7 +13,8 @@ const DEFAULTS = {
   perAddressDailyKoinu: 1 * KOINU,
   globalDailyKoinu: 20 * KOINU,
   mode: process.env.PAYOUT_MODE || 'immediate', // immediate | batch | manual
-  maxBalls: 30,                    // orbs ('balls') in Pixel Gulch; v2 arcade pays per ball on completion only
+  maxBalls: 30, maxHits: 2,       // 3 hearts: the 3rd hit ends the run, so a completed run took at most 2 hits
+                     // orbs ('balls') in Pixel Gulch; v2 arcade pays per ball on completion only
   arcadeRunsPerAddressDaily: 10, arcadeRunsGlobalDaily: 60, // pay-to-play caps (each run already cost the player the fee)
   statePath: null,
   validateAddress: isTestnetAddress, // swapped for EVM check when PAYOUT_BACKEND=dogeos
@@ -100,12 +101,14 @@ function createRewards(opts = {}) {
     const s = newSession({ runId: rid, player: cfg.normalizeAddress(player) });
     return { ...s, runId: rid, runExpiresAt: r.expiresAt };
   }
+  // v3: reward only after beating the boss; backend verifies + posts the result, the PLAYER signs acceptReward to get paid.
   async function claimArcade(body, arcade) {
-    const { token, score, colors, timeMs, noDamage, inputLog, balls, completed } = body || {};
+    const { token, score, colors, timeMs, inputLog, balls, completed, bossDefeated, hits } = body || {};
     const p = verifyToken(token); if (!p.runId) throw err('not_arcade_token');
     if (st.usedRuns?.[rk(arcade, p.runId)]) throw err('run_settled');
-    if (completed !== true) throw err('level_not_completed'); // reward only for reaching the finish line
+    if (completed !== true || bossDefeated !== true) throw err('boss_not_defeated'); // reward only for beating the High Noon boss
     if (!Number.isInteger(balls) || balls < 0 || balls > cfg.maxBalls) throw err('implausible_balls');
+    if (!Number.isInteger(hits) || hits < 0 || hits > cfg.maxHits) throw err('implausible_damage');
     if (!Number.isInteger(colors) || colors < 0 || colors > cfg.maxColors) throw err('implausible_colors');
     if (!Number.isFinite(timeMs) || timeMs < cfg.minCompletionMs) throw err('too_fast');
     if (timeMs > now() - p.iat + cfg.clockSlackMs) throw err('time_mismatch');
@@ -113,18 +116,20 @@ function createRewards(opts = {}) {
     if (inputLog !== undefined && (!Array.isArray(inputLog) || inputLog.length > 20000)) throw err('bad_input_log');
     if (body.address !== undefined && String(body.address).toLowerCase() !== p.player.toLowerCase()) throw err('run_wrong_player');
     await checkRun(arcade, p.runId, p.player); // re-check on-chain right before resolving
-    const n = (colors >= cfg.maxColors ? 1 : 0) + (noDamage ? 1 : 0) + (timeMs <= cfg.starTimeLimitMs ? 1 : 0); // cosmetic stars
+    const timeSec = Math.ceil(timeMs / 1000);
     const d = day(); const addr = p.player;
     if ((d.runsByAddr ||= {})[addr] >= cfg.arcadeRunsPerAddressDaily) throw err('address_daily_cap');
     if ((d.runs || 0) >= cfg.arcadeRunsGlobalDaily) throw err('global_budget_exhausted');
     (st.usedRuns ||= {})[rk(arcade, p.runId)] = now(); st.used[p.sid] = now(); d.runsByAddr[addr] = (d.runsByAddr[addr] || 0) + 1; d.runs = (d.runs || 0) + 1;
-    const item = { id: p.sid, runId: p.runId, address: addr, stars: n, colors, timeMs, at: now(), balls, status: 'resolving' };
+    const item = { id: p.sid, runId: p.runId, address: addr, colors, timeMs, timeSec, hits, at: now(), balls, status: 'resolving' };
     (st.arcade ||= []).push(item); persist();
-    try { const r = await arcade.complete(p.runId, balls); Object.assign(item, { status: 'sent', txid: r.txid, url: r.url, rewardWei: r.rewardWei }); }
+    let breakdown;
+    try { breakdown = await arcade.quote(balls, timeSec, hits);
+      const r = await arcade.submitResult(p.runId, balls, timeSec, hits); Object.assign(item, { status: 'awaiting_signature', txid: r.txid, url: r.url, rewardWei: r.rewardWei || breakdown.totalWei }); }
     catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[rk(arcade, p.runId)]; d.runsByAddr[addr]--; d.runs--; }
     persist();
-    return { id: item.id, runId: item.runId, status: item.status, stars: n, balls, address: addr, txid: item.txid, url: item.url,
-      amountDoge: item.rewardWei ? Number(BigInt(item.rewardWei) / 10n ** 12n) / 1e6 : undefined, error: item.error };
+    return { id: item.id, runId: item.runId, status: item.status, balls, timeSec, hits, address: addr, txid: item.txid, url: item.url,
+      rewardWei: item.rewardWei, amountDoge: item.rewardWei ? Number(BigInt(item.rewardWei) / 10n ** 12n) / 1e6 : undefined, breakdown: item.status === 'failed' ? undefined : breakdown, error: item.error };
   }
   async function settle(items, payer) {
     try {

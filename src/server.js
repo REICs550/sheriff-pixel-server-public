@@ -3,13 +3,17 @@ const { createRewards } = require('./rewards');
 
 function createApp({ rewards, payer, arcade, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
   const app = express(); app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false); app.use(express.json({ limit: '256kb' }));
-  app.use((req, res, next) => { res.set('Access-Control-Allow-Origin', cors); res.set('Access-Control-Allow-Headers', 'content-type,authorization'); if (req.method === 'OPTIONS') return res.sendStatus(204); next(); });
+  app.use((req, res, next) => { res.set('Access-Control-Allow-Origin', cors); res.set('Access-Control-Allow-Headers', 'content-type,authorization,x-pinggy-no-screen'); if (req.method === 'OPTIONS') return res.sendStatus(204); next(); });
   // naive per-IP rate limit
   const hits = new Map();
   app.use((req, res, next) => { const k = req.ip + req.path; const t = Date.now(); const a = (hits.get(k) || []).filter(x => t - x < 60000); a.push(t); hits.set(k, a); if (a.length > 30) return res.status(429).json({ ok: false, error: 'rate_limited' }); next(); });
   app.get('/health', (req, res) => res.json({ ok: true, network, mode: rewards.cfg.mode }));
   const fail = (res, e) => res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' });
   if (arcade) app.get('/arcade', (req, res) => res.json({ ok: true, network, address: arcade.address() }));
+  if (arcade) app.get('/pending/:player', async (req, res) => { // what (if anything) blocks this wallet from a new run
+    if (!/^0x[0-9a-fA-F]{40}$/.test(req.params.player)) return res.status(400).json({ ok: false, error: 'bad_address' });
+    try { res.json({ ok: true, ...(await arcade.pending(req.params.player)) }); } catch (e) { fail(res, e); } });
+  if (arcade) app.get('/quote', async (req, res) => { try { res.json({ ok: true, ...(await arcade.quote(+req.query.orbs | 0, +req.query.timeSec | 0, +req.query.hits | 0)) }); } catch (e) { fail(res, e); } });
   app.post('/session', async (req, res) => {
     if (!arcade) return res.json({ ok: true, ...rewards.newSession() });
     try { res.json({ ok: true, ...(await rewards.newArcadeSession(arcade, req.body)) }); } catch (e) { fail(res, e); }

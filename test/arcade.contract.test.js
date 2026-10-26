@@ -21,66 +21,94 @@ test.before(async () => {
   C = await deploy(); A = C.connect(alice);
 });
 test.after(() => g.close());
-test('constructor config + rewardFor caps', async () => {
-  assert.equal(await C.entryFee(), E('1')); assert.equal(await C.resolver(), await owner.getAddress());
-  assert.equal(await C.rewardFor(0), E('0.5')); assert.equal(await C.rewardFor(10), E('1')); assert.equal(await C.rewardFor(30), E('2'));
-  assert.equal(await C.maxBalls(), 30n);
+const F = (x) => ethers.formatEther(x);
+async function finish(c, w, orbs, t, hits) { const id = await runIdOf(c, await c.connect(w).enter({ value: E('1') })); await warp(t); await (await c.submitResult(id, orbs, t, hits)).wait(); return id; }
+const accept = async (c, w, id) => { const r = await c.runs(id); return (await c.connect(w).acceptReward(id, r.orbs, r.timeSec, r.hits, r.reward)).wait(); };
+test('quote: transparent formula with floor and cap', async () => {
+  const q = async (o, t, h) => F((await C.quote(o, t, h)).total);
+  assert.equal(await q(30, 100, 0), '2.0');           // 0.5+0.9+0.6 = 2.0 (cap)
+  assert.equal(await q(20, 180, 1), '1.3');           // 0.5+0.6+0.4-0.2
+  assert.equal(await q(10, 120, 0), '1.4');           // 0.5+0.3+0.6
+  assert.equal(await q(15, 210, 2), '0.85');          // 0.5+0.45+0.3-0.4
+  assert.equal(await q(0, 400, 2), '0.5');            // floor at base
+  assert.equal(await q(30, 300, 0), '1.4');           // time bonus fully decayed
+  const b = await C.quote(20, 180, 1); assert.deepEqual([b.base, b.orbBonus, b.timeBonus, b.damagePenalty].map(F), ['0.5', '0.6', '0.4', '0.2']);
+  assert.equal(await C.entryFee(), E('1')); assert.equal(await C.maxReward(), E('2'));
 });
-test('enter requires exact fee, emits RunStarted tied to sender', async () => {
-  await rev(A.enter({ value: E('0.5') }), /wrong fee/); await rev(A.enter({ value: E('2') }), /wrong fee/);
+test('enter requires exact fee, emits RunStarted, sets activeRun', async () => {
+  await rev(A.enter({ value: E('0.5') }), /wrong fee/);
   const id = await runIdOf(C, await A.enter({ value: E('1') })); const r = await C.runs(id);
-  assert.equal(r.player, await alice.getAddress()); assert.equal(r.status, 1n); assert.equal(r.fee, E('1')); assert.ok(await C.isOpen(id));
+  assert.equal(r.player, alice.address); assert.equal(r.status, 1n); assert.equal(await C.activeRun(alice.address), id);
+  await rev(A.enter({ value: E('1') }), /pending run/);            // one unsigned run per wallet
+  await (await A.acknowledgeForfeit(id)).wait(); assert.equal(await C.activeRun(alice.address), 0n);
 });
-test('complete pays reward straight to player; double-complete reverts; non-resolver rejected', async () => {
-  const id = await runIdOf(C, await A.enter({ value: E('1') }));
-  await rev(C.connect(bob).complete(id, 3), /not resolver/);
-  await rev(A.complete(id, 3), /not resolver/);
-  await rev(C.complete(id, 31), /bad balls/);
-  const before = await p.getBalance(await alice.getAddress());
-  const rc = await (await C.complete(id, 12)).wait();
-  assert.equal(await p.getBalance(await alice.getAddress()) - before, E('1.1')); assert.equal((await C.runs(id)).status, 2n);
+test('result posted -> no payout until player signs acceptReward with matching terms; then wallet unblocked', async () => {
+  const id = await finish(C, alice, 20, 180, 1); const r = await C.runs(id);
+  assert.equal(r.status, 2n); assert.equal(r.reward, E('1.3'));
+  await rev(A.enter({ value: E('1') }), /pending run/);            // blocked while result unsigned
+  await rev(A.acknowledgeForfeit(id), /no open run/);               // can't forfeit a finished run
+  await rev(C.connect(bob).acceptReward(id, 20, 180, 1, E('1.3')), /not player/);
+  await rev(A.acceptReward(id, 20, 180, 1, E('2')), /terms mismatch/); await rev(A.acceptReward(id, 21, 180, 1, E('1.3')), /terms mismatch/);
+  const pd = await C.pendingOf(alice.address); assert.equal(pd.runId, id); assert.equal(pd.status, 2n); assert.equal(pd.reward, E('1.3'));
+  const b0 = await p.getBalance(alice.address); const rc = await (await A.acceptReward(id, 20, 180, 1, E('1.3'))).wait();
+  assert.equal(await p.getBalance(alice.address) - b0 + rc.fee, E('1.3')); assert.equal((await C.runs(id)).status, 3n);
   assert.ok(rc.logs.some(l => C.interface.parseLog(l)?.name === 'RunCompleted'));
-  await rev(C.complete(id, 2), /settled/); await rev(A.acknowledgeForfeit(id), /no open run/); assert.equal(await C.isOpen(id), false);
-  await rev(C.complete(999, 1), /no run/);
+  await rev(A.acceptReward(id, 20, 180, 1, E('1.3')), /no result/); assert.equal(await C.activeRun(alice.address), 0n);
+  await (await A.acknowledgeForfeit(await runIdOf(C, await A.enter({ value: E('1') })))).wait();
 });
-test('run belongs to the entering wallet only (payout goes to player, not caller/others)', async () => {
-  const id = await runIdOf(C, await A.enter({ value: E('1') })); const bobB = await p.getBalance(await bob.getAddress());
-  await (await C.complete(id, 0)).wait(); assert.equal(await p.getBalance(await bob.getAddress()), bobB);
-  assert.equal((await C.runs(id)).player, await alice.getAddress());
+test('submitResult: resolver only + on-chain sanity checks (orbs, hits, min time, clock)', async () => {
+  const id = await runIdOf(C, await A.enter({ value: E('1') }));
+  await rev(A.submitResult(id, 1, 100, 0), /not resolver/); await rev(C.connect(bob).submitResult(id, 1, 100, 0), /not resolver/);
+  await rev(C.submitResult(id, 31, 100, 0), /bad orbs/); await rev(C.submitResult(id, 1, 100, 3), /bad hits/);
+  await rev(C.submitResult(id, 1, 59, 0), /too fast/); await rev(C.submitResult(id, 1, 900, 0), /time mismatch/);
+  await rev(C.submitResult(999, 1, 100, 0), /no run/);
+  await warp(100); await (await C.submitResult(id, 1, 100, 0)).wait(); await rev(C.submitResult(id, 1, 100, 0), /settled/);
+  await accept(C, alice, id);
 });
-test('expiry: cannot complete after ttl; expire() releases reserve', async () => {
+test('payout goes to the player only', async () => {
+  const bobB = await p.getBalance(bob.address); const id = await finish(C, alice, 0, 400, 0); await accept(C, alice, id);
+  assert.equal(await p.getBalance(bob.address), bobB); assert.equal((await C.runs(id)).reward, E('0.5'));
+});
+test('expiry: unfinished run auto-forfeits after ttl, cannot be resolved; stale run does not block enter', async () => {
   const id = await runIdOf(C, await A.enter({ value: E('1') })); const res = await C.reserved();
-  await rev(C.expire(id), /not expired/);
-  await warp(CONFIG.ttl + 5); await rev(C.complete(id, 3), /expired/);
+  await rev(C.expire(id), /not expired/); await warp(CONFIG.ttl + 5); await rev(C.submitResult(id, 3, 100, 0), /expired/);
+  assert.equal((await C.pendingOf(alice.address)).expired, true);
   const rc = await (await C.expire(id)).wait(); assert.equal(await C.reserved(), res - E('2')); await rev(C.expire(id), /no open run/);
   const ev = rc.logs.map(l => C.interface.parseLog(l)).find(e => e?.name === 'RunForfeited'); assert.equal(ev.args.signedByPlayer, false);
-  assert.equal((await C.runs(id)).status, 3n);
+  const id2 = await runIdOf(C, await A.enter({ value: E('1') })); await warp(CONFIG.ttl + 5);
+  const id3 = await runIdOf(C, await A.enter({ value: E('1') })); // enter() auto-forfeits the stale one
+  assert.equal((await C.runs(id2)).status, 4n); assert.equal(await C.activeRun(alice.address), id3); await (await A.acknowledgeForfeit(id3)).wait();
 });
-test('acknowledgeForfeit: only the player signs; fee stays in pool, reserve released, no payout, cannot complete after', async () => {
+test('finished-but-unsigned result never expires and keeps blocking enter', async () => {
+  const id = await finish(C, alice, 5, 150, 0); await warp(CONFIG.ttl + 100);
+  await rev(C.expire(id), /no open run/); await rev(A.enter({ value: E('1') }), /pending run/); await accept(C, alice, id);
+});
+test('acknowledgeForfeit: only the player signs; fee stays in pool, reserve released', async () => {
   const id = await runIdOf(C, await A.enter({ value: E('1') })); const res = await C.reserved(), bal = await p.getBalance(C.target);
   await rev(C.connect(bob).acknowledgeForfeit(id), /not player/); await rev(C.acknowledgeForfeit(id), /not player/);
   const rc = await (await A.acknowledgeForfeit(id)).wait();
   const ev = rc.logs.map(l => C.interface.parseLog(l)).find(e => e?.name === 'RunForfeited');
   assert.equal(ev.args.runId, id); assert.equal(ev.args.fee, E('1')); assert.equal(ev.args.signedByPlayer, true);
-  assert.equal(await p.getBalance(C.target), bal); assert.equal(await C.reserved(), res - E('2')); assert.equal(await C.isOpen(id), false);
-  await rev(C.complete(id, 30), /settled/); await rev(A.acknowledgeForfeit(id), /no open run/); await rev(A.acknowledgeForfeit(9999), /no open run/);
+  assert.equal(await p.getBalance(C.target), bal); assert.equal(await C.reserved(), res - E('2'));
+  await rev(C.submitResult(id, 3, 100, 0), /settled/); await rev(A.acknowledgeForfeit(id), /no open run/);
 });
 test('pause blocks entry (owner only); unpause restores', async () => {
   await rev(A.setPaused(true), /not owner/);
   await (await C.setPaused(true)).wait(); await rev(A.enter({ value: E('1') }), /paused/);
-  await (await C.setPaused(false)).wait(); await (await A.enter({ value: E('1') })).wait();
+  await (await C.setPaused(false)).wait(); const id = await runIdOf(C, await A.enter({ value: E('1') })); await (await A.acknowledgeForfeit(id)).wait();
 });
 test('insufficient pool: entry refused when pool cannot cover max reward; withdraw cannot touch reserve', async () => {
   const k = await deploy(0n); await rev(k.connect(alice).enter({ value: E('1') }), /pool low/);
-  await (await owner.sendTransaction({ to: await k.getAddress(), value: E('1') })).wait(); // 1 + fee 1 = 2 = cap -> ok once
+  await (await owner.sendTransaction({ to: await k.getAddress(), value: E('1') })).wait();
   await (await k.connect(alice).enter({ value: E('1') })).wait();
-  await rev(k.connect(alice).enter({ value: E('1') }), /pool low/);
+  await rev(k.connect(bob).enter({ value: E('1') }), /pool low/);
   await rev(k.withdraw(1n), /reserved/); assert.equal(await k.available(), 0n);
 });
-test('owner: setConfig/withdraw/setResolver guarded; withdraw of free balance works', async () => {
-  await rev(A.setConfig(1n, 1n, 0n, 30, 1n, 600), /not owner/); await rev(A.withdraw(1n), /not owner/);
-  await rev(C.setConfig(0n, 1n, 0n, 30, E('2'), 600), /bad config/); await rev(C.setConfig(1n, 1n, 0n, 30, 1n, 600), /keep cap/);
-  const avail = await C.available(); assert.ok(avail > 0n); await (await C.withdraw(E('1'))).wait(); assert.equal(await C.available(), avail - E('1'));
-  await (await C.setResolver(await bob.getAddress())).wait(); const id = await runIdOf(C, await A.enter({ value: E('1') }));
-  await (await C.connect(bob).complete(id, 1)).wait(); await (await C.setResolver(await owner.getAddress())).wait();
+test('owner: setConfig/withdraw/setResolver guarded', async () => {
+  const c = ARGS(CONFIG)[0];
+  await rev(A.setConfig(c), /not owner/); await rev(A.withdraw(1n), /not owner/);
+  await rev(C.setConfig({ ...c, entryFee: 0n }), /bad config/); await rev(C.setConfig({ ...c, parTime: 400 }), /bad config/);
+  const avail = await C.available(); await (await C.withdraw(E('1'))).wait(); assert.equal(await C.available(), avail - E('1'));
+  await (await C.setResolver(bob.address)).wait(); const id = await runIdOf(C, await A.enter({ value: E('1') })); await warp(70);
+  await (await C.connect(bob).submitResult(id, 1, 70, 0)).wait(); await accept(C, alice, id); await (await C.setResolver(owner.address)).wait();
 });
