@@ -561,5 +561,5 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 window.__game = { get state() { return state; }, get player() { return player; }, get saved() { return saved; }, get hearts() { return hearts; }, get jars() { return jarsFreed; }, get sd() { return sd; }, startGame, press, release,
-  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, debugFinish() { toEnd(); }, debugBeatBoss() { startShowdown(); sd.pw = 2; sd.ph = 'win'; toEnd(); }, debugHit() { player.inv = 0; damage(0); }, get hits() { return hits; }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
+  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, stop() { state = 'title'; setPaused(false); music.pause(); }, debugFinish() { toEnd(); }, debugBeatBoss() { startShowdown(); sd.pw = 2; sd.ph = 'win'; toEnd(); }, debugHit() { player.inv = 0; damage(0); }, get hits() { return hits; }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
 })();

@@ -11,7 +11,7 @@
   if (window.REWARDS_API_JSON && !q.get('rewards')) fetch(window.REWARDS_API_JSON + '?t=' + Date.now(), { cache: 'no-store' }).then(r => r.json()).then(j => { if (/^https:\/\//.test(j.api)) { API = j.api.replace(/\/$/, ''); window.SheriffRewards.api = API; } }).catch(() => {});
   const EXPLORER = 'https://blockscout.testnet.dogeos.com', FAUCET = 'https://faucet.testnet.dogeos.com';
   const CHAIN = { chainId: '0x5fdaf3', chainName: 'DogeOS Chikyu Testnet', nativeCurrency: { name: 'Doge', symbol: 'DOGE', decimals: 18 }, rpcUrls: ['https://rpc.testnet.dogeos.com/'], blockExplorerUrls: [EXPLORER] };
-  const SEL = { enter: '0xe97dcb62', entryFee: '0x072ea61c', paused: '0x5c975abb', available: '0x48a0d754', maxReward: '0x66a78e6c', forfeit: '0x6f44d369', accept: '0x6ab5f778', pendingOf: '0xf44136a1' };
+  const SEL = { enter: '0xe97dcb62', entryFee: '0x072ea61c', paused: '0x5c975abb', available: '0x48a0d754', maxReward: '0x66a78e6c', forfeit: '0x6f44d369', accept: '0x6ab5f778', pendingOf: '0xf44136a1', runs: '0xae66f57c' };
   const RUN_STARTED = '0x8279b986fcf73126dd2ae7f66849bf28a0a143831f7509ef40dbfb9e345defc0';
   let eth = null, account = null, run = null, session = null, fee = null, busy = false, failed = null, reward = null;
   const fmt = wei => { const s = BigInt(wei).toString().padStart(19, '0'); const i = s.slice(0, -18), f = s.slice(-18, -14).replace(/0+$/, ''); return i + (f ? '.' + f : ''); };
@@ -25,7 +25,8 @@
 #dwc{background:rgba(27,20,36,.96);border:3px solid #ffd23f;border-radius:12px;padding:14px 18px;font:14px "Courier New",monospace;color:#fff;max-width:min(440px,92vw);text-align:center}
 #dw.mini #dwc{padding:6px 10px;font-size:12px}#dw.mini .big{display:none}
 #dwc h2{margin:0 0 6px;color:#ffe29a;font-size:20px}#dwc button{font:bold 15px "Courier New",monospace;background:#ff7fae;color:#1b1424;border:2px solid #fff;border-radius:8px;padding:8px 14px;margin:6px 3px;cursor:pointer}
-#dwc button:disabled{opacity:.5;cursor:default}#dwc a{color:#ffe29a}#dwc small{color:#a8d4ff}#dwmsg{margin-top:6px;min-height:1.2em}#dwmsg.err{color:#ff9e9e}`;
+#dwc button:disabled{opacity:.5;cursor:default}#dwc a{color:#ffe29a}#dwc small{color:#a8d4ff}#dwmsg{margin-top:6px;min-height:1.2em}#dwmsg.err{color:#ff9e9e}
+#touch #bp{top:34px;left:max(10px,env(safe-area-inset-left));right:auto}`; // keep the touch pause button clear of the testnet banner + mini wallet panel
   document.head.appendChild(css);
   // --- wallet selection: DogeOS "Sign in with X" (embedded wallet SDK) + EIP-6963 picker + legacy window.ethereum fallback ---
   const DOGEOS_CLIENT_ID = window.DOGEOS_CLIENT_ID || '', DOGEOS_SDK = window.DOGEOS_SDK_URL || 'dogeos-connect.js';
@@ -59,7 +60,7 @@
   }
   const ui = document.createElement('div'); ui.id = 'dw';
   ui.innerHTML = `<div id="dwc"><h2 class="big">🤠 Sheriff Pixel — Pay to Play</h2>
-<div class="big"><small>DogeOS Chikyu <b>TESTNET</b> · test DOGE only, no real value.<br>Pay 1 test DOGE to enter. <b>Beat the High Noon boss</b> to earn:<br>0.5 base + 0.03 per orb (30) + time bonus (0.6 at ≤2:00, fading to 0 at 5:00) − 0.2 per hit taken · min 0.5, max 2.<br>You sign <b>acceptReward</b> in your wallet to collect it.<br><b>Die or quit = entry fee forfeited to the pool (no refund)</b> — you sign that too.<br><b>No new game until your last result is signed.</b></small></div>
+<div class="big"><small>DogeOS Chikyu <b>TESTNET</b> · test DOGE only, no real value.<br>Pay 1 test DOGE to enter. <b>Beat the High Noon boss</b> to earn:<br>0.5 base + 0.03 per orb (30) + time bonus (0.6 at ≤2:00, fading to 0 at 5:00) − 0.2 per hit taken · min 0.5, max 2.<br>You sign <b>acceptReward</b> in your wallet to collect it.<br><b>Die or quit = entry fee forfeited to the pool (no refund)</b> — you sign that too.<br>🔒 <b>Wallet check:</b> before you pay, accept a reward or sign a forfeit, your wallet will ask you to sign a free message (no transaction) and may ask for your password or Face ID — that proves the wallet is really yours.<br><b>No new game until your last result is signed.</b></small></div>
 <div id="dwacct"></div><div id="dwbtns">${CONNECT_BTNS}</div><div id="dwmsg"></div>
 <div class="big"><small>No test DOGE? <a href="${FAUCET}" target="_blank" rel="noopener">Get some from the faucet</a> · <a id="dwcontract" target="_blank" rel="noopener" href="${EXPLORER}/address/${ARCADE}">contract</a></small></div></div>`;
   const banner = document.createElement('div'); banner.id = 'tnet';
@@ -141,7 +142,8 @@
       const accs = await rpc('eth_requestAccounts'); account = accs && accs[0]; if (!account) throw new Error('no account');
       eth.on?.('accountsChanged', a => { account = a[0] || null; run = null; render(); });
       eth.on?.('chainChanged', () => { fee = null; render(); });
-      if (!(await ensureChain())) say('Please switch your wallet to DogeOS Chikyu testnet.', true); else say('Connected to DogeOS Chikyu testnet.');
+      let onChain = false; try { onChain = await ensureChain(); } catch (e) { if (e.code !== 4001) throw e; }
+      if (!onChain) say('Please switch your wallet to DogeOS Chikyu testnet.', true); else say('Connected to DogeOS Chikyu testnet.');
     } catch (e) { say(e.code === 4001 ? 'Connection request rejected.' : errText(e), true); }
     render();
   }
@@ -149,6 +151,22 @@
     for (let i = 0; i < 120; i++) { const r = await rpc('eth_getTransactionReceipt', [hash]).catch(() => null); if (r) return r; await new Promise(r => setTimeout(r, 1500)); }
     throw new Error('Timed out waiting for the transaction');
   }
+  // --- wallet re-verification: fresh personal_sign right before each money-moving tx; recovered signer must be the connected account AND the run's on-chain player ---
+  async function runPlayer(runId) { const h = await call(SEL.runs + BigInt(runId).toString(16).padStart(64, '0')); return '0x' + word(h, 0).slice(24); }
+  async function verifyOwner(action, runId) {
+    const OP = window.SheriffOwnerProof, E = window.ethers; if (!OP || !E) throw Object.assign(new Error('Wallet check unavailable (verification library not loaded) — blocked.'), { ownerProof: 'unavailable' });
+    const expected = runId != null ? await runPlayer(runId) : account;
+    say(`🔒 Wallet check: sign the message in your wallet to prove it's yours (it may ask for your password or Face ID). Free — no transaction.`);
+    const proof = await OP.prove({ request: a => eth.request(a), verifyMessage: E.verifyMessage, account, action, runId, expectedPlayer: expected });
+    if (runId != null) { // optional server double-check; only an explicit rejection blocks (an unreachable server falls back to the local check)
+      let j = null; try { j = await fetch(API + '/verify-owner', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify({ message: proof.message, signature: proof.signature, runId: String(runId), action }) }).then(r => r.json()); } catch {}
+      proof.server = j ? (j.ok ? 'ok' : j.error) : 'unreachable';
+      if (j && !j.ok && j.error !== 'server_error' && j.error !== 'rate_limited') throw Object.assign(new Error('Server rejected the wallet check (' + esc(j.error) + ') — blocked.'), { ownerProof: 'server_' + j.error });
+    }
+    window.SheriffRewards.lastOwnerProof = { action, runId, address: proof.recovered, server: proof.server || null };
+    return proof;
+  }
+  const ownerErr = e => e && e.ownerProof ? '🔒 ' + e.message : null;
   async function pay() {
     if (busy) return; busy = true; render();
     try {
@@ -157,7 +175,8 @@
       if (BigInt(await call(SEL.paused))) throw new Error('paused');
       await syncPending(); if (reward || failed) throw new Error('pending run');
       if ((await balance()) < fee) throw new Error('insufficient funds');
-      say('Confirm the entry payment in your wallet…');
+      await verifyOwner('enter', null);
+      say('✔ Wallet verified. Confirm the entry payment in your wallet…');
       const hash = await rpc('eth_sendTransaction', [{ from: account, to: ARCADE, value: '0x' + fee.toString(16), data: SEL.enter }]);
       say(`Entry sent — waiting for confirmation… <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">view tx</a>`);
       const rc = await waitReceipt(hash);
@@ -167,14 +186,15 @@
       run = { runId: BigInt(log.topics[1]).toString(), entryTx: hash };
       say(`Paid ✔ <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">entry tx</a> — go, Sheriff!`);
       ui.className = 'mini'; await render(); window.__game && window.__game.startGame();
-    } catch (e) { say(errText(e), true); }
+    } catch (e) { say(ownerErr(e) || errText(e), true); }
     busy = false; render();
   }
   async function signForfeit() {
     if (busy || !failed) return; busy = true; render();
     try {
       if (!(await ensureChain())) throw new Error('Wrong network');
-      say('Confirm the forfeit in your wallet — this acknowledges your entry fee goes to the pool…');
+      await verifyOwner('acknowledgeForfeit', failed.runId);
+      say('✔ Wallet verified. Confirm the forfeit in your wallet — this acknowledges your entry fee goes to the pool…');
       const data = SEL.forfeit + BigInt(failed.runId).toString(16).padStart(64, '0');
       const hash = await rpc('eth_sendTransaction', [{ from: account, to: ARCADE, value: '0x0', data }]);
       say(`Forfeit sent — waiting… <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">view tx</a>`);
@@ -182,7 +202,7 @@
       window.SheriffRewards.lastForfeit = { runId: failed.runId, txid: hash, reason: failed.reason };
       say(`Forfeit confirmed on-chain for run #${esc(failed.runId)} — fee added to the pool. <a id="dwftx" href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">forfeit tx</a>`);
       failed = null;
-    } catch (e) { say(e && e.code === 4001 ? 'Not signed. The run still forfeits automatically after 30 minutes — no refund either way.' : errText(e), true); }
+    } catch (e) { say(ownerErr(e) || (e && e.code === 4001 ? 'Not signed. The run still forfeits automatically after 30 minutes — no refund either way.' : errText(e)), true); }
     busy = false; render();
   }
   async function signAccept() {
@@ -190,7 +210,8 @@
     try {
       if (!(await ensureChain())) throw new Error('Wrong network');
       const r = reward, h = v => BigInt(v).toString(16).padStart(64, '0');
-      say(`Confirm <b>acceptReward</b> in your wallet — ${fmt(r.rewardWei)} test DOGE for run #${esc(r.runId)}…`);
+      await verifyOwner('acceptReward', r.runId);
+      say(`✔ Wallet verified. Confirm <b>acceptReward</b> in your wallet — ${fmt(r.rewardWei)} test DOGE for run #${esc(r.runId)}…`);
       const data = SEL.accept + h(r.runId) + h(r.orbs) + h(r.timeSec) + h(r.hits) + h(r.rewardWei);
       const hash = await rpc('eth_sendTransaction', [{ from: account, to: ARCADE, value: '0x0', data }]);
       say(`Accept sent — waiting… <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">view tx</a>`);
@@ -198,11 +219,12 @@
       window.SheriffRewards.lastAccept = { runId: r.runId, txid: hash, rewardWei: r.rewardWei.toString(), amountDoge: fmt(r.rewardWei) };
       say(`✔ Reward accepted — ${fmt(r.rewardWei)} test DOGE paid to your wallet. <a id="dwatx" href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">payout tx</a>`);
       reward = null;
-    } catch (e) { say(e && e.code === 4001 ? 'Not signed — the reward stays waiting for you, but you can\'t start a new game until you accept it.' : errText(e), true); }
+    } catch (e) { say(ownerErr(e) || (e && e.code === 4001 ? 'Not signed — the reward stays waiting for you, but you can\'t start a new game until you accept it.' : errText(e)), true); }
     busy = false; render();
   }
   function fail(reason, info) {
     if (!run) return; failed = { runId: run.runId, reason, balls: info && info.balls }; run = null; session = null;
+    if (reason !== 'died' && window.__game && window.__game.stop) window.__game.stop(); // a forfeited run must not keep playing
     ui.className = ''; say(''); render();
   }
   window.addEventListener('beforeunload', e => { if (run) { e.preventDefault(); e.returnValue = 'Leaving forfeits your entry fee.'; } });
@@ -214,8 +236,14 @@
     else if (id === 'dwpay') pay(); else if (id === 'dwforfeit') signForfeit(); else if (id === 'dwaccept') signAccept();
     else if (id === 'dwquit') { if (confirm('Quit this run? Your entry fee is forfeited to the pool — no refund.')) fail('quit'); } else if (id === 'dwmm') location.href = 'https://metamask.app.link/dapp/' + location.host + location.pathname;
   });
+  function getSession(r, n) { // one session per paid run; retries transient network errors
+    return fetch(API + '/session', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify({ runId: r.runId, player: account }) })
+      .then(x => x.json()).then(s => { if (run !== r) return; if (s.ok) session = s; else say('Run not accepted: ' + esc(s.error), true); })
+      .catch(() => n > 0 ? new Promise(x => setTimeout(x, 2500)).then(() => run === r && getSession(r, n - 1)) : run === r && say('Rewards backend offline — reward may not be claimable.', true));
+  }
   async function claim(stats) {
-    if (!run || !session) { say('No paid run/session — reward not claimable.', true); return; }
+    if (run && !session) { say('Reconnecting to the rewards server…'); for (let i = 0; i < 3 && !session; i++) { await getSession(run, 0); if (!session) await new Promise(r => setTimeout(r, 2500)); } }
+    if (!run || !session) { if (run) { say('Rewards server unreachable — this run can\'t be verified, so it counts as unfinished. Sign the forfeit to play again.', true); fail('rejected'); } else say('No paid run — reward not claimable.', true); return; }
     if (!stats.bossDefeated) { say('Level ended without beating the boss — no reward.', true); fail('no_boss'); return; }
     say('Boss defeated! Verifying your run and posting the result on-chain…'); ui.className = '';
     const done = run;
@@ -234,11 +262,10 @@
     onStart() {
       if (failed || reward) { ui.className = ''; say('Sign your last result first — no new game until it is signed.', true); render(); return false; }
       if (!run) { ui.className = ''; say(account ? 'Pay the entry fee to start a rewarded run.' : 'Connect your wallet to play for test DOGE.'); return false; }
-      session = null;
-      const getSession = n => fetch(API + '/session', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify({ runId: run.runId, player: account }) })
-        .then(r => r.json()).then(s => { if (s.ok) session = s; else say('Run not accepted: ' + esc(s.error), true); })
-        .catch(() => n > 0 ? new Promise(r => setTimeout(r, 2500)).then(() => run && getSession(n - 1)) : say('Rewards backend offline — reward may not be claimable.', true));
-      getSession(4);
+      if (run.started) { // restart mid-run (R / ↻ RESTART) would be a free retry with fresh hearts + clock: it forfeits instead
+        if (!confirm('Restarting ends this paid run — your entry fee is forfeited to the pool (no refund). Restart anyway?')) return false;
+        fail('quit'); return false; }
+      run.started = true; session = null; getSession(run, 4);
     },
     onEnd(s) { setTimeout(() => claim(s), 1500); },
     onFail(info) { fail((info && info.reason) || 'died', info); }, quit: () => fail('quit'), signForfeit, signAccept, get reward() { return reward; }, get failed() { return failed; },
