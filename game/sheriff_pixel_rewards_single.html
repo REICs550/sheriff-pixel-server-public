@@ -255,7 +255,7 @@ function damage(knock) {
   hearts--; damaged = true; p.inv = 1.5; shake = 0.35; play('hit', 0.7);
   burst(p.x + 6, p.y + 8, 10, ['#ffffff', '#9a9aa8', '#00ffff'], 90);
   if (knock) { p.vx = knock * 170; p.vy = -230; p.lock = 0.25; }
-  if (hearts <= 0) { state = 'over'; overT = 0; play('lose', 0.7); music.pause(); }
+  if (hearts <= 0) { state = 'over'; overT = 0; play('lose', 0.7); music.pause(); if (window.SheriffRewards && window.SheriffRewards.onFail) window.SheriffRewards.onFail({ reason: 'died', balls: orbs.filter(o => o.got).length, time }); }
 }
 function collectOrb(o) { o.got = true; saved++; play('orb', 0.45); burst(o.x, o.y, 12, [o.c, '#fff', '#ffe29a'], 80, 50, 2, 0.6); addText(o.x, o.y - 8, '+1', o.c, 7, 0.8); }
 function stunBandit(b, d) { if (b.stun > 0.3) return; b.stun = d; play('stun', 0.5); burst(b.x, b.y - 12, 8, ['#ffe29a', '#ffffff'], 70, 0, 2, 0.5); addText(b.x, b.y - 26, 'STUNNED!', '#ffe29a', 7, 0.9); }
@@ -380,7 +380,7 @@ function newRound() { const s = sd; s.round++; s.ph = 'wait'; s.t = 0; s.wait = 
 function roundResult(won, msg, sub) { const s = sd; s.ph = 'result'; s.t = 0; s.won = won; s.msg = msg; s.sub = sub; if (!won) { play('lose', 0.5); player.dizzy = 1.9; shake = 0.3; } }
 function toEnd() {
   state = 'end'; endT = 0;
-  endStats = { saved, total: TOTAL, jars: jarsFreed, time, damaged, stars: [saved >= TOTAL, !damaged, time <= 180] };
+  endStats = { saved, total: TOTAL, jars: jarsFreed, time, damaged, stars: [saved >= TOTAL, !damaged, time <= 180], completed: true, balls: orbs.filter(o => o.got).length, ballsTotal: ORB_POS.length };
   if (window.SheriffRewards) window.SheriffRewards.onEnd(endStats);
 }
 // ---------- drawing ----------
@@ -640,7 +640,7 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 window.__game = { get state() { return state; }, get player() { return player; }, get saved() { return saved; }, get hearts() { return hearts; }, get jars() { return jarsFreed; }, get sd() { return sd; }, startGame, press, release,
-  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, debugFinish() { toEnd(); }, debugGive(n) { saved = Math.min(TOTAL, saved + n); } };
+  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, debugFinish() { toEnd(); }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
 })();
 
 </script>

@@ -66,3 +66,9 @@ Select with `PAYOUT_BACKEND=dogeos` (default stays `l1` = Dogecoin L1 testnet).
 - Backend: `/session {runId, player}` checks the run on-chain; `/claim` validates score and calls `complete(runId, stars)`. Caps: 10 runs/address/day, 60/day global.
 - Page: `scripts/build-dapp-page.py URL out.html` after `python3 game/build_single.py dapp-client.js sheriff_pixel_dapp_single.html`.
 - Tests: `npm test` (includes ganache contract + backend tests); live: `node e2e/live-dapp.js`, `node e2e/dapp-edge.js`.
+
+## SheriffArcade v2 rules (DogeOS Chikyu TESTNET, 0x6193B2e056C6d6cd8A344a47908926390C78374C)
+- Entry fee 1 test DOGE. Reward ONLY for finishing the whole level: 0.5 + 0.05 per ball (orb; 30 in the level), capped at 2.0.
+- Die / quit / fail: fee forfeited to the pool. The player signs `acknowledgeForfeit(runId)` in the dApp after a clear warning;
+  unsigned runs forfeit automatically after 30 min (`expire(runId)`, callable by anyone). No refunds.
+- Each entry reserves 2.0 so the pool always covers every open run. Old arcade 0x26e3…77E1 paused and drained into v2.

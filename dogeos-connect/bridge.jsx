@@ -1,0 +1,25 @@
+// DogeOS SDK bridge: exposes window.DogeOSConnect.open() -> EIP-1193 provider (embedded X-login wallet).
+import React, { useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import { WalletConnectProvider, useWalletConnect, useAccount, ChainTypeEnum } from "@dogeos/dogeos-sdk";
+import "@dogeos/dogeos-sdk/style.css";
+const chikyu = { id: 6281971, name: "DogeOS Chikyū Testnet", nativeCurrency: { name: "DOGE", symbol: "DOGE", decimals: 18 },
+  rpcUrls: { default: { http: ["https://rpc.testnet.dogeos.com/"] } },
+  blockExplorers: { default: { name: "DogeOS L2Scan", url: "https://dogeos-testnet.l2scan.co" } }, testnet: true };
+let waiters = []; let api = null;
+function Bridge() {
+  const wc = useWalletConnect(); const acct = useAccount();
+  api = wc;
+  useEffect(() => {
+    if (wc.isConnected && acct.address && acct.currentProvider) { const p = acct.currentProvider; waiters.splice(0).forEach(w => w.res({ provider: p, address: acct.address })); }
+  }, [wc.isConnected, acct.address, acct.currentProvider]);
+  useEffect(() => { if (!wc.isOpenModal && !wc.isConnected && !wc.isConnecting) waiters.splice(0).forEach(w => w.rej(Object.assign(new Error("Sign-in cancelled"), { code: 4001 }))); }, [wc.isOpenModal]);
+  return null;
+}
+window.DogeOSConnect = {
+  open() { return new Promise((res, rej) => { waiters.push({ res, rej }); api ? api.openModal() : rej(new Error("DogeOS SDK not ready")); }); },
+  disconnect() { return api && api.disconnect(); },
+};
+const el = document.createElement("div"); document.body.appendChild(el);
+createRoot(el).render(<WalletConnectProvider config={{ clientId: window.DOGEOS_CLIENT_ID, defaultConnectChain: ChainTypeEnum.EVM, chains: { evm: [chikyu] },
+  login: { socialLogins: [{ type: "x" }] } }}><Bridge /></WalletConnectProvider>);
