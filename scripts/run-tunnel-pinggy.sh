@@ -1,16 +1,37 @@
 #!/bin/bash
-# Restart loop for an accountless Pinggy SSH tunnel. SSH runs inside TLS to a.pinggy.io:443 via the box's CONNECT
-# egress proxy (raw SSH and port 7844 are blocked; localhost.run:22 gets 502). Free tunnels expire after 60 min, so the
-# loop reconnects; current URL -> logs/tunnel-url.txt and scripts/publish-api-url.sh pushes it to rewards-api.json.
+# Self-healing restart loop for an accountless Pinggy SSH tunnel (SSH over TLS to a.pinggy.io:443 via the CONNECT
+# egress proxy; falls back to a direct TLS connection if the proxy path fails). Free tunnels expire after 60 min.
+# Current URL -> logs/tunnel-url.txt; scripts/publish-api-url.sh pushes it to rewards-api.json.
+# Each attempt: ssh output goes to a file (not a pipe, so a leftover openssl can't block EOF); the attempt is
+# killed if no URL appears within 90 s or if the URL stops answering; openssl/ssh children are always cleaned up.
 cd "$(dirname "$0")/.."
-P=${SAND_EGRESS_TUNNEL_PROXY_ADDR:-127.0.0.1:8791}
+exec 9>logs/.tunnel.lock; flock -n 9 || { echo "$(date '+%F %T') another tunnel loop holds the lock, exiting" >> logs/tunnel.log; exit 0; }
+P=${SAND_EGRESS_TUNNEL_PROXY_ADDR:-127.0.0.1:8791}; OUT=logs/.tunnel-attempt.out; fails=0
+log(){ echo "$(date '+%F %T') $*" >> logs/tunnel.log; }
+cleanup(){ [ -n "$SP" ] && kill "$SP" 2>/dev/null; pkill -f "openssl s_client .*a.pinggy.io" 2>/dev/null; pkill -f "ssh .*a.pinggy.io" 2>/dev/null; }
+trap 'cleanup; exit 0' TERM INT
 while true; do
-  ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-    -o ExitOnForwardFailure=yes -o "ProxyCommand=openssl s_client -quiet -verify_quiet -proxy $P -connect %h:%p -servername %h" \
-    -R0:localhost:8787 a.pinggy.io x:passpreflight 2>&1 |
-  while read -r l; do echo "$(date '+%F %T') $l" >> logs/tunnel.log
-    u=$(echo "$l" | grep -o 'https://[a-z0-9-]*\.free\.pinggy\.net' | head -1)
-    if [ -n "$u" ] && [ "$u" != "$(cat logs/tunnel-url.txt 2>/dev/null)" ]; then echo "$u" > logs/tunnel-url.txt; scripts/publish-api-url.sh "$u" >> logs/tunnel.log 2>&1 & fi
+  cleanup; sleep 1
+  if [ $fails -ge 2 ] && [ $((fails % 2)) -eq 0 ]; then PX=""; log "trying direct TLS (no proxy)"; else PX="-proxy $P"; fi
+  : > "$OUT"
+  setsid ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=20 \
+    -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o ConnectTimeout=30 \
+    -o "ProxyCommand=openssl s_client -quiet -verify_quiet $PX -connect %h:%p -servername %h" \
+    -R0:localhost:8787 a.pinggy.io x:passpreflight >"$OUT" 2>&1 < /dev/null &
+  SP=$!; start=$(date +%s); url=""; bad=0
+  while kill -0 $SP 2>/dev/null; do
+    sleep 5
+    if [ -z "$url" ]; then
+      url=$(grep -ao 'https://[a-z0-9-]*\.free\.pinggy\.net' "$OUT" | head -1)
+      if [ -n "$url" ]; then fails=0; log "tunnel up: $url"
+        if [ "$url" != "$(cat logs/tunnel-url.txt 2>/dev/null)" ]; then echo "$url" > logs/tunnel-url.txt; scripts/publish-api-url.sh "$url" >> logs/tunnel.log 2>&1 & fi
+      elif [ $(( $(date +%s) - start )) -ge 90 ]; then log "no URL within 90 s, restarting"; break; fi
+    elif [ $(( $(date +%s) % 60 )) -lt 5 ]; then
+      c=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$url/")
+      if [ "$c" = 200 ]; then bad=0; else bad=$((bad+1)); log "health check $url -> $c ($bad)"; [ $bad -ge 2 ] && { log "URL stopped answering, restarting"; break; }; fi
+    fi
   done
-  echo "$(date '+%F %T') pinggy tunnel exited, restarting" >> logs/tunnel.log; sleep 5
+  tail -c 600 "$OUT" | tr -d '\r' | tr '\n' ' ' | sed "s/^/$(date '+%F %T') ssh: /" >> logs/tunnel.log; echo >> logs/tunnel.log
+  [ -z "$url" ] && fails=$((fails+1))
+  log "pinggy tunnel exited, restarting"; sleep 5
 done
