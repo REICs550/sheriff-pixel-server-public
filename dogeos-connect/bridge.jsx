@@ -19,12 +19,23 @@ function Bridge() {
   useEffect(() => { if (!wc.isOpenModal && !wc.isConnected && !wc.isConnecting) settle(false, Object.assign(new Error("Sign-in cancelled"), { code: 4001 })); }, [wc.isOpenModal]);
   return null;
 }
+function socialBtn(provider) {
+  if (provider === "google") return document.querySelector('[data-dogeos-social-login^="google"]');
+  return [...document.querySelectorAll("button")].find(b => b.textContent.trim() === (provider === "x" ? "X" : provider));
+}
+function clickSocial(provider, t0 = Date.now()) {
+  const b = socialBtn(provider);
+  if (b && !b.disabled) return b.click();
+  if (Date.now() - t0 < 5000) setTimeout(() => clickSocial(provider, t0), 100);
+}
 window.DogeOSConnect = {
-  open() { return new Promise((res, rej) => {
+  // open(provider?) — provider "google" | "x" presses that social button inside the DogeOS modal (same SDK flow/wallet as the modal itself)
+  open(provider) { return new Promise((res, rej) => {
     if (!api) return rej(new Error("DogeOS SDK not ready"));
     // already signed in (session restored from an earlier visit): no state change will fire, so resolve right away
     if (cur && cur.connected && cur.address && cur.provider) return res({ provider: cur.provider, address: cur.address });
     waiters.push({ res, rej }); api.openModal();
+    if (provider) clickSocial(provider);
   }); },
   cancel(err) { settle(false, err || Object.assign(new Error("Sign-in cancelled"), { code: 4001 })); try { api && api.closeModal(); } catch {} },
   state() { return cur && api ? { connected: cur.connected, hasProvider: !!cur.provider, connecting: api.isConnecting, open: api.isOpenModal, error: api.error } : null; },
@@ -32,4 +43,4 @@ window.DogeOSConnect = {
 };
 const el = document.createElement("div"); document.body.appendChild(el);
 createRoot(el).render(<WalletConnectProvider config={{ clientId: window.DOGEOS_CLIENT_ID, defaultConnectChain: ChainTypeEnum.EVM, chains: { evm: [chikyu] },
-  login: { socialLogins: [{ type: "x" }], basicLogins: ["email"] } }}><Bridge /></WalletConnectProvider>);
+  login: { socialLogins: [{ type: "x" }, { type: "google" }], basicLogins: ["email"] } }}><Bridge /></WalletConnectProvider>);
