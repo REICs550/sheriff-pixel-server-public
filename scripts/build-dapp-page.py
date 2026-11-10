@@ -11,5 +11,6 @@ h=h.replace('<title>Sheriff Pixel: Sunset Showdown \u2014 Pixel Gulch</title>','
 lib=open(os.path.join(d,'node_modules','ethers','dist','ethers.umd.min.js')).read()+'\n'+open(os.path.join(d,'src','owner-proof.js')).read()
 assert '</script' not in lib.lower()
 inj+='<script>'+lib+'</script>\n'  # ethers (verifyMessage) + wallet re-verification helper
+h=h.replace('<meta charset="utf-8">','<meta charset="utf-8"><link rel="icon" type="image/png" href="icon-192.png">',1)  # no favicon.ico 404 in the console
 i=h.index('<script');h=h[:i]+inj+h[i:]
 open(out,'w').write(h);print(out,len(h))
