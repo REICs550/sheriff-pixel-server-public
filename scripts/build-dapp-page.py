@@ -4,7 +4,9 @@ import sys,os,json
 d=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..');api=sys.argv[1];out=sys.argv[2]
 arc=json.load(open(os.path.join(d,'contracts','build','arcade-deployment.json')))['address']
 h=open(os.path.join(d,'game','sheriff_pixel_dapp_single.html')).read()
-inj='<script>window.REWARDS_API=%s;window.REWARDS_API_JSON="rewards-api.json";window.ARCADE_ADDRESS=%s;window.DOGEOS_CLIENT_ID=%s;</script>\n'%(json.dumps(api),json.dumps(arc),json.dumps(os.environ.get('DOGEOS_CLIENT_ID','')))
+# Reward-server URL sources: the rewards-api branch via raw.githubusercontent.com (tunnel changes don't rebuild Pages) + same-origin fallback
+srcs=[os.environ.get('REWARDS_API_RAW','https://raw.githubusercontent.com/REICs550/sheriff-pixel/rewards-api/rewards-api.json'),'rewards-api.json']
+inj='<script>window.REWARDS_API=%s;window.REWARDS_API_JSON="rewards-api.json";window.REWARDS_API_SOURCES=%s;window.ARCADE_ADDRESS=%s;window.DOGEOS_CLIENT_ID=%s;</script>\n'%(json.dumps(api),json.dumps(srcs),json.dumps(arc),json.dumps(os.environ.get('DOGEOS_CLIENT_ID','')))
 h=h.replace('<title>Sheriff Pixel: Sunset Showdown \u2014 Pixel Gulch</title>','<title>Sheriff Pixel \u2014 TESTNET pay-to-play (DogeOS)</title>',1)
 lib=open(os.path.join(d,'node_modules','ethers','dist','ethers.umd.min.js')).read()+'\n'+open(os.path.join(d,'src','owner-proof.js')).read()
 assert '</script' not in lib.lower()

@@ -6,6 +6,7 @@ function createApp({ rewards, payer, arcade, network = 'dogecoin-testnet', admin
   app.use((req, res, next) => { res.set('Access-Control-Allow-Origin', cors); res.set('Access-Control-Allow-Headers', 'content-type,authorization,x-pinggy-no-screen'); if (req.method === 'OPTIONS') return res.sendStatus(204); next(); });
   // naive per-IP rate limit
   const hits = new Map();
+  setInterval(() => { const t = Date.now(); for (const [k, a] of hits) if (!a.length || t - a[a.length - 1] > 60000) hits.delete(k); }, 60000).unref(); // keys (ip+path) used to pile up forever
   app.use((req, res, next) => { const k = req.ip + req.path; const t = Date.now(); const a = (hits.get(k) || []).filter(x => t - x < 60000); a.push(t); hits.set(k, a); if (a.length > 30) return res.status(429).json({ ok: false, error: 'rate_limited' }); next(); });
   app.get('/health', (req, res) => res.json({ ok: true, network, mode: rewards.cfg.mode }));
   const fail = (res, e) => res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' });

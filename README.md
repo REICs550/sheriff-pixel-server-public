@@ -72,3 +72,8 @@ Select with `PAYOUT_BACKEND=dogeos` (default stays `l1` = Dogecoin L1 testnet).
 - Die / quit / fail: fee forfeited to the pool. The player signs `acknowledgeForfeit(runId)` in the dApp after a clear warning;
   unsigned runs forfeit automatically after 30 min (`expire(runId)`, callable by anyone). No refunds.
 - Each entry reserves 2.0 so the pool always covers every open run. Old arcade 0x26e3…77E1 paused and drained into v2.
+
+## Builds, reward-server URL, deploy churn (Nov 2026)
+- `scripts/build-pages.sh` rebuilds both Pages files (index.html free game, play-dapp.html) from source into /workspace/sheriff-pixel-pages. `game/game.js` is the one game source (copied to /workspace/sheriffpixel-game for the free build).
+- Tunnel URL: `scripts/publish-api-url.sh` now commits rewards-api.json to the **rewards-api** branch (dedicated clone /workspace/sheriff-pixel-api), not to main, so a tunnel change no longer triggers a GitHub Pages build. play-dapp.html reads `window.REWARDS_API_SOURCES` = raw.githubusercontent.com/REICs550/sheriff-pixel/rewards-api/rewards-api.json (CORS *, cache-busted) + same-origin rewards-api.json (stale fallback); newest `updated` wins.
+- Tests: `npm test` (now a glob; Node 22+ no longer accepts a bare directory). devDeps ganache/playwright may need `npm install`.

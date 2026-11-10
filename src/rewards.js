@@ -126,7 +126,7 @@ function createRewards(opts = {}) {
     let breakdown;
     try { breakdown = await arcade.quote(balls, timeSec, hits);
       const r = await arcade.submitResult(p.runId, balls, timeSec, hits); Object.assign(item, { status: 'awaiting_signature', txid: r.txid, url: r.url, rewardWei: r.rewardWei || breakdown.totalWei }); }
-    catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[rk(arcade, p.runId)]; d.runsByAddr[addr]--; d.runs--; }
+    catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[rk(arcade, p.runId)]; delete st.used[p.sid]; d.runsByAddr[addr]--; d.runs--; } // chain hiccup: undo everything so the same token can retry
     persist();
     return { id: item.id, runId: item.runId, status: item.status, balls, timeSec, hits, address: addr, txid: item.txid, url: item.url,
       rewardWei: item.rewardWei, amountDoge: item.rewardWei ? Number(BigInt(item.rewardWei) / 10n ** 12n) / 1e6 : undefined, breakdown: item.status === 'failed' ? undefined : breakdown, error: item.error };

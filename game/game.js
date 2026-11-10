@@ -11,7 +11,8 @@ const imgTitle = new Image(); imgTitle.src = src('title', 'jpg');
 // ---------- helpers ----------
 const lerp = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
-const mix = (c1, c2, t) => { const a = hex(c1), b = hex(c2); return 'rgb(' + a.map((v, i) => Math.round(lerp(v, b[i], clamp(t, 0, 1)))).join(',') + ')'; };
+const MIXC = new Map();
+const mix = (c1, c2, t) => { t = Math.round(clamp(t, 0, 1) * 255); const k = c1 + c2 + t; let r = MIXC.get(k); if (r === undefined) { const a = hex(c1), b = hex(c2); r = 'rgb(' + a.map((v, i) => Math.round(lerp(v, b[i], t / 255))).join(',') + ')'; if (MIXC.size > 4000) MIXC.clear(); MIXC.set(k, r); } return r; };
 const shade = (c, t) => t < 0 ? mix(c, '#000000', -t) : mix(c, '#ffffff', t);
 let seed = 7; const srand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
@@ -19,21 +20,59 @@ const fmtT = t => { const m = Math.floor(t / 60), s = Math.floor(t % 60); return
 
 // ---------- audio ----------
 const SFX = ['jump', 'flash', 'shatter', 'orb', 'hit', 'stun', 'toss', 'cheer', 'signal', 'lose'];
-const snd = {}; let muted = false, audioOn = false;
-SFX.forEach(n => { snd[n] = { i: 0, p: [0, 1, 2, 3].map(() => { const a = new Audio(src(n, 'wav')); a.preload = 'auto'; return a; }) }; });
-const music = new Audio(src('music', 'wav')); music.loop = true; music.volume = 0.32;
-function play(n, v = 1) { if (muted || !audioOn) return; const s = snd[n]; const a = s.p[s.i++ % 4]; try { a.currentTime = 0; a.volume = clamp(v, 0, 1); const r = a.play(); if (r) r.catch(() => {}); } catch (e) {} }
-function unlock() { if (audioOn) return; audioOn = true; if (!muted) { const r = music.play(); if (r) r.catch(() => {}); } }
-function setMute(m) { muted = m; if (muted) music.pause(); else if (audioOn) { const r = music.play(); if (r) r.catch(() => {}); } document.getElementById('mute').textContent = '♪ SOUND: ' + (muted ? 'OFF' : 'ON'); }
+let muted = false, audioOn = false, musicWanted = false;
+// Web Audio when the browser has it (low latency, per-sound volume on iOS, each sound decoded once); otherwise a pool of
+// <audio> elements (iOS Lockdown Mode disables Web Audio). The context is created inside the first tap/key, so no autoplay warning.
+const quiet = r => { if (r && r.catch) r.catch(() => {}); };
+const WA = !/[?&]htmlaudio=1/.test(location.search) && (window.AudioContext || window.webkitAudioContext);
+let AC = null, snd = null, music = null, primed = false; const buf = {}; let master = null, musicSrc = null, musicGain = null;
+function initAudio() {
+  if (AC || snd) return;
+  if (WA) try {
+    AC = new WA(); master = AC.createGain(); master.connect(AC.destination); musicGain = AC.createGain(); musicGain.gain.value = 0.32; musicGain.connect(master);
+    SFX.concat('music').forEach(n => fetch(src(n, 'wav')).then(r => r.arrayBuffer()).then(a => new Promise((ok, no) => AC.decodeAudioData(a, ok, no))).then(b => { buf[n] = b; if (n === 'music') syncMusic(); }).catch(() => {}));
+    return;
+  } catch (e) { AC = null; }
+  snd = {}; SFX.forEach(n => { snd[n] = { i: 0, p: [0, 1, 2, 3].map(() => { const a = new Audio(src(n, 'wav')); a.preload = 'auto'; return a; }) }; });
+  music = new Audio(src('music', 'wav')); music.loop = true; music.volume = 0.32;
+}
+function play(n, v = 1) {
+  if (muted || !audioOn) return;
+  if (AC) { const b = buf[n]; if (!b || AC.state !== 'running') return; const s = AC.createBufferSource(), g = AC.createGain(); s.buffer = b; g.gain.value = clamp(v, 0, 1); s.connect(g); g.connect(master); s.start(); return; }
+  if (!snd) return; const s = snd[n]; const a = s.p[s.i++ % 4]; try { a.currentTime = 0; a.volume = clamp(v, 0, 1); quiet(a.play()); } catch (e) {}
+}
+// music follows one flag: wanted (title/play/showdown/end) and allowed (sound on, tab visible)
+function syncMusic() {
+  const on = musicWanted && audioOn && !muted && !document.hidden;
+  if (AC) {
+    if (on && !musicSrc && buf.music) { musicSrc = AC.createBufferSource(); musicSrc.buffer = buf.music; musicSrc.loop = true; musicSrc.connect(musicGain); musicSrc.start(); }
+    else if (!on && musicSrc) { try { musicSrc.stop(); } catch (e) {} musicSrc.disconnect(); musicSrc = null; }
+  } else if (music) { if (on) quiet(music.play()); else music.pause(); }
+}
+function setMusic(on) { musicWanted = on; syncMusic(); }
+function unlock() { // called from user gestures only
+  initAudio();
+  if (AC && AC.state !== 'running') quiet(AC.resume());
+  // iOS only lets an <audio> element play later if it was started inside a user gesture: prime the SFX pool
+  if (snd && !primed) { primed = true; for (const n in snd) for (const a of snd[n].p) { a.muted = true; const r = a.play(); if (r && r.then) r.then(() => { a.pause(); a.currentTime = 0; a.muted = false; }, () => { a.muted = false; primed = false; }); else { a.pause(); a.muted = false; } } }
+  if (!audioOn) { audioOn = true; musicWanted = true; }
+  syncMusic();
+}
+['pointerup', 'touchend', 'click', 'keydown'].forEach(ev => addEventListener(ev, unlock, { passive: true, capture: true }));
+function setMute(m) { muted = m; syncMusic(); document.getElementById('mute').textContent = '♪ SOUND: ' + (muted ? 'OFF' : 'ON'); }
 
 // ---------- input ----------
 const keys = {}, pressed = {};
 const KMAP = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'jump', KeyW: 'jump', Space: 'jump', KeyZ: 'jump', KeyX: 'flash', KeyJ: 'flash', KeyC: 'hat', KeyK: 'hat', KeyP: 'pause', Escape: 'pause', KeyR: 'restart', KeyM: 'mute', Enter: 'start' };
 function press(a) { if (!keys[a]) pressed[a] = true; keys[a] = true; unlock(); }
 function release(a) { keys[a] = false; }
-addEventListener('keydown', e => { const a = KMAP[e.code]; if (a) { e.preventDefault(); if (!e.repeat) press(a); } });
-addEventListener('keyup', e => { const a = KMAP[e.code]; if (a) { e.preventDefault(); release(a); } });
-addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+const typing = e => { const t = (e.composedPath && e.composedPath()[0]) || e.target; return !!t && t !== document.body && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); };
+addEventListener('keydown', e => { const a = KMAP[e.code]; if (a && !typing(e)) { e.preventDefault(); if (!e.repeat) press(a); } });
+addEventListener('keyup', e => { const a = KMAP[e.code]; if (a) { if (!typing(e)) e.preventDefault(); release(a); } });
+function releaseAll() { for (const k in keys) keys[k] = false; document.querySelectorAll('.tb.down').forEach(b => b.classList.remove('down')); }
+addEventListener('blur', releaseAll);
+// app switch / lock screen / incoming call: pause the run and the music instead of letting time and sound run on
+document.addEventListener('visibilitychange', () => { if (document.hidden) { releaseAll(); if (state === 'play' || state === 'showdown') setPaused(true); } else if (AC && audioOn) quiet(AC.resume()); syncMusic(); });
 const hit = a => { const v = pressed[a]; pressed[a] = false; return !!v; };
 const touchEl = document.getElementById('touch');
 const isTouch = ('ontouchstart' in window) || matchMedia('(pointer:coarse)').matches || /[?&]touch=1/.test(location.search);
@@ -42,7 +81,7 @@ document.querySelectorAll('.tb').forEach(b => {
   const a = b.dataset.a;
   const dn = e => { e.preventDefault(); b.classList.add('down'); press(a); if (a !== 'pause') press('start'); try { b.setPointerCapture(e.pointerId); } catch (_) {} };
   const up = e => { e.preventDefault(); b.classList.remove('down'); release(a); release('start'); };
-  b.addEventListener('pointerdown', dn); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('lostpointercapture', up);
+  b.addEventListener('pointerdown', dn); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('lostpointercapture', up); b.addEventListener('contextmenu', e => e.preventDefault());
 });
 cv.addEventListener('pointerdown', e => { unlock(); if (state === 'title' || state === 'end' || state === 'over') pressed.start = true; });
 const pauseEl = document.getElementById('pause');
@@ -52,7 +91,7 @@ document.getElementById('mute').onclick = () => setMute(!muted);
 function setPaused(p) { paused = p; pauseEl.classList.toggle('on', p); }
 
 function fit() { const sc = Math.min(innerWidth / W, innerHeight / H); const f = sc >= 2 ? Math.floor(sc) : sc; cv.style.width = Math.floor(W * f) + 'px'; cv.style.height = Math.floor(H * f) + 'px'; }
-addEventListener('resize', fit); fit();
+addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 250)); if (window.visualViewport) visualViewport.addEventListener('resize', fit); fit();
 
 // ---------- sprites ----------
 function spr(rows, pal) {
@@ -167,7 +206,7 @@ function startGame() {
   flags = FLAGS.map(x => ({ x, on: false, rise: 0 }));
   tumble = [0, 1, 2].map(i => ({ x: 600 + i * 2100, y: GY - 8, r: 0, vx: 40 + i * 10 }));
   checkpoint = { x: 30, y: GY - 16 }; sd = null; endStats = null;
-  unlock();
+  unlock(); setMusic(true);
 }
 function addText(x, y, s, c = '#fff', sz = 8, life = 1.2) { texts.push({ x, y, s, c, sz, life, max: life }); }
 function burst(x, y, n, cols, sp = 120, g = 200, size = 2, life = 0.8) { for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, v = sp * (0.3 + Math.random()); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - sp * 0.3, g, life: life * (0.6 + Math.random() * 0.6), max: life, c: cols[i % cols.length], s: size }); } }
@@ -176,7 +215,7 @@ function damage(knock) {
   hearts--; hits++; damaged = true; p.inv = 1.5; shake = 0.35; play('hit', 0.7);
   burst(p.x + 6, p.y + 8, 10, ['#ffffff', '#9a9aa8', '#00ffff'], 90);
   if (knock) { p.vx = knock * 170; p.vy = -230; p.lock = 0.25; }
-  if (hearts <= 0) { state = 'over'; overT = 0; play('lose', 0.7); music.pause(); if (window.SheriffRewards && window.SheriffRewards.onFail) window.SheriffRewards.onFail({ reason: 'died', balls: orbs.filter(o => o.got).length, time }); }
+  if (hearts <= 0) { state = 'over'; overT = 0; play('lose', 0.7); setMusic(false); if (window.SheriffRewards && window.SheriffRewards.onFail) window.SheriffRewards.onFail({ reason: 'died', balls: orbs.filter(o => o.got).length, time }); }
 }
 function collectOrb(o) { o.got = true; saved++; play('orb', 0.45); burst(o.x, o.y, 12, [o.c, '#fff', '#ffe29a'], 80, 50, 2, 0.6); addText(o.x, o.y - 8, '+1', o.c, 7, 0.8); }
 function stunBandit(b, d) { if (b.stun > 0.3) return; b.stun = d; play('stun', 0.5); burst(b.x, b.y - 12, 8, ['#ffe29a', '#ffffff'], 70, 0, 2, 0.5); addText(b.x, b.y - 26, 'STUNNED!', '#ffe29a', 7, 0.9); }
@@ -208,7 +247,7 @@ function updatePlay(dt) {
   if (p.vy >= 0) for (const pl of plats) if (p.x + p.w > pl.x && p.x < pl.x + pl.w && prevB <= pl.y + 0.5 && p.y + p.h >= pl.y) { p.y = pl.y - p.h; p.vy = 0; p.onGround = true; }
   if (p.onGround && !wasG && vy0 > 250) burst(p.x + 6, p.y + 16, 6, ['#e8c9a0', '#d9b08a'], 50, 150, 2, 0.35);
   p.anim += dt * (Math.abs(p.vx) > 10 ? Math.abs(p.vx) / 14 : 0);
-  if (p.y > H + 30) { damage(0); if (state !== 'over') { p.x = checkpoint.x; p.y = checkpoint.y - 4; p.vx = p.vy = 0; hat = null; addText(p.x + 6, p.y - 10, 'WHOOPS!', '#fff', 8); } }
+  if (p.y > H + 30) { p.inv = 0; damage(0); if (state !== 'over') { p.x = checkpoint.x; p.y = checkpoint.y - 4; p.vx = p.vy = 0; hat = null; addText(p.x + 6, p.y - 10, 'WHOOPS!', '#fff', 8); } }
   // flash
   if (hit('flash') && p.flashCd <= 0) {
     p.flashCd = 0.9; flashFx = 0.3; play('flash', 0.55);
@@ -231,7 +270,7 @@ function updatePlay(dt) {
     }
   }
   // orbs
-  for (const o of orbs) if (!o.got) { const dx = p.x + 6 - o.x, dy = p.y + 8 - o.y, d = Math.hypot(dx, dy); if (d < 22) { o.x += dx / d * 90 * dt; o.y += dy / d * 90 * dt; } if (d < 10) collectOrb(o); }
+  for (const o of orbs) if (!o.got) { const dx = p.x + 6 - o.x, dy = p.y + 8 - o.y, d = Math.hypot(dx, dy); if (d < 10) { collectOrb(o); continue; } if (d < 22) { o.x += dx / d * 90 * dt; o.y += dy / d * 90 * dt; } if (d < 10) collectOrb(o); }
   // bandits
   for (const b of bandits) {
     b.gl -= dt; if (b.gl < 0) b.gl = 0.3 + Math.random() * 2.5;
@@ -259,9 +298,8 @@ function updatePlay(dt) {
 function updateCommon(dt) {
   cheerD += ((saved / TOTAL) - cheerD) * Math.min(1, dt * 3);
   if (shake > 0) shake -= dt; if (flashFx > 0) flashFx -= dt;
-  for (const q of parts) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; }
-  parts = parts.filter(q => q.life > 0);
-  for (const t of texts) { t.y -= 14 * dt; t.life -= dt; } texts = texts.filter(t => t.life > 0);
+  let n = 0; for (const q of parts) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; if (q.life > 0) parts[n++] = q; } parts.length = n;
+  n = 0; for (const t of texts) { t.y -= 14 * dt; t.life -= dt; if (t.life > 0) texts[n++] = t; } texts.length = n;
 }
 // ---------- showdown ----------
 function startShowdown() { state = 'showdown'; hat = null; sd = { ph: 'walk', t: 0, round: 0, pw: 0, wait: 0, fake: -1, react: 0, msg: '', sub: '', won: false, bossX: 6360, bossIn: 0, zap: 0, bossStun: 0, gone: 0 }; for (const b of bandits) b.stun = Math.max(b.stun, 0); }
@@ -310,15 +348,18 @@ function txt(s, x, y, sz = 8, col = '#fff', al = 'center', sh = '#1b1424') {
   if (sh) { ctx.fillStyle = sh; ctx.fillText(s, x + 1, y + 1); }
   ctx.fillStyle = col; ctx.fillText(s, x, y);
 }
+const SKYG = { k: -1 };
 function drawSky(c, staticA) {
-  const g = ctx.createLinearGradient(0, 0, 0, GY);
-  g.addColorStop(0, mix('#5d5d66', '#ff8fc0', c)); g.addColorStop(0.45, mix('#7c7c85', '#ffb7c9', c)); g.addColorStop(0.8, mix('#9a9aa2', '#ffcf9e', c)); g.addColorStop(1, mix('#a8a8ae', '#ffe6a3', c));
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const ck = Math.round(clamp(c, 0, 1) * 255);
+  if (SKYG.k !== ck) { const g = ctx.createLinearGradient(0, 0, 0, GY);
+    g.addColorStop(0, mix('#5d5d66', '#ff8fc0', c)); g.addColorStop(0.45, mix('#7c7c85', '#ffb7c9', c)); g.addColorStop(0.8, mix('#9a9aa2', '#ffcf9e', c)); g.addColorStop(1, mix('#a8a8ae', '#ffe6a3', c));
+    const y0 = 118 - c * 18, sg = ctx.createLinearGradient(0, y0 - 34, 0, y0 + 34); sg.addColorStop(0, mix('#d0d0d4', '#ffe66e', c)); sg.addColorStop(1, mix('#9a9aa0', '#ff5f8f', c));
+    SKYG.k = ck; SKYG.g = g; SKYG.sg = sg; }
+  ctx.fillStyle = SKYG.g; ctx.fillRect(0, 0, W, H);
   // sun
   const sx = W * 0.62 - camX * 0.02, sy = 118 - c * 18, r = 34;
   ctx.save(); ctx.globalAlpha = 0.25 + c * 0.35; ctx.fillStyle = mix('#c8c8cc', '#fff3b0', c); ctx.beginPath(); ctx.arc(sx, sy, r + 10, 0, 7); ctx.fill(); ctx.restore();
-  const sg = ctx.createLinearGradient(0, sy - r, 0, sy + r); sg.addColorStop(0, mix('#d0d0d4', '#ffe66e', c)); sg.addColorStop(1, mix('#9a9aa0', '#ff5f8f', c));
-  ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(sx, sy, r, 0, 7); ctx.fill();
+  ctx.fillStyle = SKYG.sg; ctx.beginPath(); ctx.arc(sx, sy, r, 0, 7); ctx.fill();
   ctx.fillStyle = mix('#a8a8ae', '#ffc3a0', c); for (let i = 0; i < 5; i++) ctx.fillRect(sx - r, sy + 6 + i * 6, r * 2, 1 + i * 0.6);
   // birds/clouds
   ctx.fillStyle = mix('#b4b4ba', '#ffe0ef', c);
@@ -393,7 +434,7 @@ function drawWorld() {
   for (const b of bandits) drawBandit(b);
   if (state === 'showdown' || (state === 'end' && false)) drawBoss();
   // desaturate the world by lack of cheer
-  ctx.globalCompositeOperation = 'saturation'; ctx.globalAlpha = (1 - c) * 0.82; ctx.fillStyle = '#808080'; ctx.fillRect(-10, -10, W + 20, H + 20); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  if (c < 0.995) { ctx.globalCompositeOperation = 'saturation'; ctx.globalAlpha = (1 - c) * 0.82; ctx.fillStyle = '#808080'; ctx.fillRect(-10, -10, W + 20, H + 20); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; }
   // jars & orbs (always vivid)
   for (const j of jars) drawJar(j);
   for (const o of orbs) if (!o.got) { const x = o.x - camX, y = o.y + Math.sin(T * 3 + o.ph) * 2; if (x < -10 || x > W + 10) continue; ctx.globalAlpha = 0.35 + 0.15 * Math.sin(T * 5 + o.ph); ctx.fillStyle = o.c; ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill(); ctx.globalAlpha = 1; ctx.fillStyle = '#2a1a22'; ctx.beginPath(); ctx.arc(x, y, 4.5, 0, 7); ctx.fill(); ctx.fillStyle = o.c; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillRect(x - 2, y - 2, 2, 2); }
@@ -429,13 +470,19 @@ function drawBoss() {
   ctx.restore();
   if (s.bossStun > 0) for (let k = 0; k < 4; k++) { const a = T * 6 + k * 1.6; ctx.fillStyle = '#ffd23f'; ctx.fillRect(x + Math.cos(a) * 12 - 1, GY - 34 + Math.sin(a) * 3, 3, 3); }
 }
+const SUNRGB = SUNSET.map(hex), JARC = [];
+function jarSwirl(ji) {
+  let J = JARC[ji]; if (!J) { const c = document.createElement('canvas'); c.width = 14; c.height = 15; const x = c.getContext('2d'); J = JARC[ji] = { c, x, d: x.createImageData(14, 15), t: -1 }; }
+  if (J.t !== T) { J.t = T; const d = J.d.data; for (let k = 0; k < 15; k++) { const ck = Math.cos(k * 0.3 - T * 2); for (let i = 0; i < 14; i++) { const v = Math.sin(i * 0.5 + k * 0.4 + T * 3 + ji) + ck, rgb = SUNRGB[Math.abs(Math.floor(v * 2 + 7)) % 7], o = (k * 14 + i) * 4; d[o] = rgb[0]; d[o + 1] = rgb[1]; d[o + 2] = rgb[2]; d[o + 3] = 255; } } J.x.putImageData(J.d, 0, 0); }
+  return J.c;
+}
 function drawJar(j) {
   const x = Math.round(j.x - camX), y = j.y; if (x < -20 || x > W + 20 || j.freed) return;
   const p = player, near = Math.abs(p.x - j.x) < 120 && Math.abs(p.y + 16 - y) < 60;
   ctx.globalAlpha = 0.3 + 0.2 * Math.sin(T * 4); ctx.fillStyle = '#ffd6ea'; ctx.beginPath(); ctx.arc(x, y - 9, 13, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
   ctx.fillStyle = '#2a1a22'; ctx.fillRect(x - 8, y - 18, 16, 18); ctx.fillRect(x - 5, y - 22, 10, 5);
   ctx.fillStyle = '#c9965e'; ctx.fillRect(x - 4, y - 21, 8, 3);
-  for (let i = 0; i < 14; i++) for (let k = 0; k < 15; k++) { const v = Math.sin(i * 0.5 + k * 0.4 + T * 3 + j.i) + Math.cos(k * 0.3 - T * 2); ctx.fillStyle = SUNSET[Math.abs(Math.floor(v * 2 + 7)) % SUNSET.length]; ctx.fillRect(x - 7 + i, y - 17 + k, 1, 1); }
+  ctx.drawImage(jarSwirl(j.i), x - 7, y - 17);
   ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fillRect(x - 6, y - 16, 2, 10);
   ctx.fillStyle = 'rgba(80,80,90,.75)'; for (let i = -6; i <= 6; i += 4) ctx.fillRect(x + i + ((T * 30 | 0) % 7 === 0 ? 1 : 0), y - 18, 1, 18);
   if (near && (T * 3 | 0) % 2) txt('FLASH!', x, y - 30, 7, '#ffe29a');
@@ -537,7 +584,7 @@ function draw() {
   if (state === 'over') { ctx.fillStyle = 'rgba(27,20,36,.75)'; ctx.fillRect(0, 0, W, H); txt('THE TOWN STAYS GRAY...', W / 2, 110, 18, '#bbb', 'center', '#000'); txt('Sheriff Pixel needs a nap. Dust off and try again!', W / 2, 136, 8, '#ffd6ea'); if ((T * 2 | 0) % 2) txt(isTouch ? 'TAP TO RETRY' : 'ENTER / R — RETRY', W / 2, 165, 10, '#fff'); }
 }
 // ---------- loop ----------
-let last = performance.now(), acc = 0; const STEP = 1 / 60;
+let last = -1, acc = 0; const STEP = 1 / 60;
 function step(dt) {
   T += dt;
   if (hit('mute')) setMute(!muted);
@@ -554,12 +601,14 @@ function step(dt) {
   if (state === 'over') { overT += dt; updateCommon(dt); if (overT > 1 && (hit('start') || hit('jump') || hit('restart'))) { startGame(); } }
 }
 function frame(now) {
-  let dt = Math.min(0.1, (now - last) / 1000); last = now; acc += dt; let n = 0;
-  while (acc >= STEP) { step(STEP); acc -= STEP; n++; }
-  if (n) for (const k in pressed) pressed[k] = false;
-  draw(); requestAnimationFrame(frame);
+  requestAnimationFrame(frame);
+  const dt = last < 0 ? STEP : clamp((now - last) / 1000, 0, 0.1); last = now; acc += dt; let n = 0;
+  while (acc >= STEP - 0.002) { step(STEP); acc -= STEP; n++; }
+  if (!n) return;
+  for (const k in pressed) pressed[k] = false;
+  draw();
 }
 requestAnimationFrame(frame);
-window.__game = { get state() { return state; }, get player() { return player; }, get saved() { return saved; }, get hearts() { return hearts; }, get jars() { return jarsFreed; }, get sd() { return sd; }, startGame, press, release,
-  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, stop() { state = 'title'; setPaused(false); music.pause(); }, debugFinish() { toEnd(); }, debugBeatBoss() { startShowdown(); sd.pw = 2; sd.ph = 'win'; toEnd(); }, debugHit() { player.inv = 0; damage(0); }, get hits() { return hits; }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
+window.__game = { get state() { return state; }, get paused() { return paused; }, get musicOn() { return AC ? !!musicSrc : !!music && !music.paused; }, get audio() { return AC ? 'webaudio:' + AC.state : snd ? 'html' : 'none'; }, get player() { return player; }, get saved() { return saved; }, get hearts() { return hearts; }, get jars() { return jarsFreed; }, get sd() { return sd; }, startGame, press, release,
+  debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, stop() { state = 'title'; setPaused(false); setMusic(false); }, debugFinish() { toEnd(); }, debugBeatBoss() { startShowdown(); sd.pw = 2; sd.ph = 'win'; toEnd(); }, debugHit() { player.inv = 0; damage(0); }, get hits() { return hits; }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
 })();

@@ -8,8 +8,15 @@
   const q = new URLSearchParams(location.search);
   const ARCADE = (window.ARCADE_ADDRESS || '').toLowerCase();
   let API = (q.get('rewards') || window.REWARDS_API || (location.protocol.startsWith('http') ? location.origin : 'http://localhost:8787')).replace(/\/$/, '');
-  const refreshApi = () => (window.REWARDS_API_JSON && !q.get('rewards')) ? fetch(window.REWARDS_API_JSON + '?t=' + Date.now(), { cache: 'no-store' }).then(r => r.json()).then(j => { if (/^https:\/\//.test(j.api)) { API = j.api.replace(/\/$/, ''); if (window.SheriffRewards) window.SheriffRewards.api = API; } }).catch(() => {}) : Promise.resolve();
-  refreshApi();
+  // Current reward-server URL (the free tunnel's address changes ~hourly). Sources: REWARDS_API_SOURCES (raw GitHub branch, no Pages
+  // rebuild per change) + the same-origin rewards-api.json fallback; the freshest "updated" wins.
+  const API_SOURCES = (window.REWARDS_API_SOURCES || (window.REWARDS_API_JSON ? [window.REWARDS_API_JSON] : [])).filter(Boolean);
+  const getJson = u => fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Date.now() + Math.random().toString(36).slice(2, 6), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
+  const refreshApi = () => (API_SOURCES.length && !q.get('rewards')) ? Promise.all(API_SOURCES.map(getJson)).then(list => {
+    const best = list.filter(j => j && /^https:\/\//.test(j.api)).sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))[0];
+    if (best) { API = best.api.replace(/\/$/, ''); if (window.SheriffRewards) window.SheriffRewards.api = API; }
+  }) : Promise.resolve();
+  let apiReady = refreshApi();
   const PCK = 'sheriffPendingClaim'; let pendingClaim = null; // boss beaten but the claim didn't reach the server: retry, never forfeit
   const EXPLORER = 'https://blockscout.testnet.dogeos.com', FAUCET = 'https://faucet.testnet.dogeos.com';
   const CHAIN = { chainId: '0x5fdaf3', chainName: 'DogeOS Chikyu Testnet', nativeCurrency: { name: 'Doge', symbol: 'DOGE', decimals: 18 }, rpcUrls: ['https://rpc.testnet.dogeos.com/'], blockExplorerUrls: [EXPLORER] };
@@ -165,13 +172,15 @@
     if (run) btns.innerHTML = `<small>Run #${esc(run.runId)} paid — beat the boss to win!</small><br><button id="dwquit">Quit run (forfeit fee)</button>`;
     else btns.innerHTML = `<button id="dwpay" ${busy ? 'disabled' : ''}>Pay ${feeTxt} test DOGE to play</button>` + (bal < (fee || 0n) ? `<br><small>Balance too low — <a href="${FAUCET}" target="_blank" rel="noopener">faucet</a></small>` : '');
   }
+  const hooked = new WeakSet();
   async function useProvider(p, name) { return connect(p, name); }
   async function connect(p, name) {
     eth = (p === undefined ? window.ethereum : p) || null; if (!eth) return render();
     try {
       const accs = await rpc('eth_requestAccounts'); account = accs && accs[0]; if (!account) throw new Error('no account');
-      eth.on?.('accountsChanged', a => { account = a[0] || null; run = null; render(); });
-      eth.on?.('chainChanged', () => { fee = null; render(); });
+      if (!hooked.has(eth)) { hooked.add(eth); // once per provider (reconnects used to stack duplicate listeners)
+        eth.on?.('accountsChanged', a => { account = a[0] || null; run = null; render(); });
+        eth.on?.('chainChanged', () => { fee = null; render(); }); }
       let onChain = false; try { onChain = await ensureChain(); } catch (e) { if (e.code !== 4001) throw e; }
       if (!onChain) say('Please switch your wallet to DogeOS Chikyu testnet.', true); else say('Connected to DogeOS Chikyu testnet.');
     } catch (e) { say(e.code === 4001 ? 'Connection request rejected.' : errText(e), true); }
@@ -266,13 +275,13 @@
     else if (id === 'dwpay') pay(); else if (id === 'dwforfeit') signForfeit(); else if (id === 'dwaccept') signAccept(); else if (id === 'dwretry') retryClaim();
     else if (id === 'dwquit') { if (confirm('Quit this run? Your entry fee is forfeited to the pool — no refund.')) fail('quit'); } else if (id === 'dwmm') location.href = 'https://metamask.app.link/dapp/' + location.host + location.pathname;
   });
-  function getSession(r, n) { // one session per paid run; retries transient network errors
-    return fetch(API + '/session', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify({ runId: r.runId, player: account }) })
+  function getSession(r, n) { // one session per paid run; retries transient network errors (re-reading the server URL first)
+    return apiReady.then(() => fetch(API + '/session', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify({ runId: r.runId, player: account }) })
       .then(x => x.json()).then(s => { if (run !== r) return; if (s.ok) session = s; else say('Run not accepted: ' + esc(s.error), true); })
-      .catch(() => n > 0 ? new Promise(x => setTimeout(x, 2500)).then(() => run === r && getSession(r, n - 1)) : run === r && say('Rewards backend offline — reward may not be claimable.', true));
+      .catch(() => n > 0 ? new Promise(x => setTimeout(x, 2500)).then(() => { if (run !== r) return; apiReady = refreshApi(); return getSession(r, n - 1); }) : run === r && say('Rewards backend offline — reward may not be claimable.', true)));
   }
 
-  const unreachable = (r, stats) => { pendingClaim = { run: r, stats }; try { localStorage.setItem(PCK, JSON.stringify({ runId: r.runId, account, stats, session })); } catch {} run = r; ui.className = ''; say('Reward server unreachable — tap <b>Retry claim</b>.', true); render(); };
+  const unreachable = (r, stats, why) => { pendingClaim = { run: r, stats }; try { localStorage.setItem(PCK, JSON.stringify({ runId: r.runId, account, stats, session })); } catch {} run = r; ui.className = ''; say((why || 'Reward server unreachable') + ' — tap <b>Retry claim</b>.', true); render(); };
   async function retryClaim() {
     if (busy || !pendingClaim) return; const pc = pendingClaim; busy = true; say('Fetching the current reward server address…'); render();
     await refreshApi(); busy = false; pendingClaim = null; run = pc.run; if (pc.session) session = pc.session; return claim(pc.stats);
@@ -288,6 +297,8 @@
         body: JSON.stringify({ token: session.token, address: account, completed: stats.completed === true, bossDefeated: stats.bossDefeated === true, balls: stats.balls, hits: stats.hits, colors: stats.saved, timeMs: Math.round(stats.time * 1000), score: stats.saved }) }).then(r => r.json());
       window.SheriffRewards.lastClaim = r; try { localStorage.removeItem(PCK); } catch {}
       if (r.error === 'run_settled') { run = null; session = null; say('Result already posted — loading your reward…'); render(); return; } // earlier claim got through
+      // server/chain hiccup (result tx failed, rate limit, 5xx): keep the win and offer Retry claim instead of forfeiting a beaten boss
+      if ((r.ok && r.status === 'failed') || r.error === 'server_error' || r.error === 'rate_limited') return unreachable(done, stats, 'Couldn\'t post your result on-chain just now');
       if (!r.ok || r.status !== 'awaiting_signature') { say('Result not accepted: ' + esc(r.error || r.status) + ' — this run counts as unfinished; sign the forfeit to play again.', true); run = null; session = null; failed = { runId: done.runId, reason: 'rejected' }; render(); return; }
       reward = { runId: r.runId, orbs: r.balls, timeSec: r.timeSec, hits: r.hits, rewardWei: BigInt(r.rewardWei), breakdown: r.breakdown };
       say(`Result posted on-chain (<a href="${esc(r.url)}" target="_blank" rel="noopener">tx</a>). Review the breakdown and sign to collect.`);

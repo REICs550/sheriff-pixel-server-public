@@ -156,6 +156,14 @@ const consoleOk = (name, t) => { // relay.mydoge.com/v1/auth/session 401 = DogeO
   { const t = await open({ pending: pendingWord(0, 0, 0, 0, 0, 0, false), claim: () => ({}) }); await connect(t); await t.p.click('#dwpay'); await t.idle(); await t.p.waitForFunction(() => window.SheriffRewards.session);
     t.st.apiDown = true; await t.p.evaluate(() => window.__game.debugBeatBoss()); await t.p.waitForTimeout(4000);
     ok('server goes down during claim -> forfeit/retry state, not silently back to Pay', !(await t.p.$('#dwpay')), (await t.btns()) + ' | ' + await t.msg()); await t.b.close(); }
+  { // result tx failed on the server (chain hiccup): keep the win and offer Retry claim (same token), never a forfeit
+    let n = 0; const t = await open({ pending: pendingWord(0, 0, 0, 0, 0, 0, false), claim: () => (++n === 1 ? { ok: true, status: 'failed', error: 'rpc timeout' } : { ok: true, status: 'awaiting_signature', runId: '4', balls: 0, timeSec: 70, hits: 0, rewardWei: '1100000000000000000', url: 'https://x' }) });
+    await connect(t); await t.p.click('#dwpay'); await t.idle(); await t.p.waitForFunction(() => window.SheriffRewards.session);
+    await t.p.evaluate(() => window.__game.debugBeatBoss()); await t.p.waitForSelector('#dwretry', { timeout: 15000 }).catch(() => {});
+    ok('server-side result failure -> Retry claim, not forfeit', !!(await t.p.$('#dwretry')) && !(await t.p.$('#dwforfeit')), (await t.btns()) + ' | ' + await t.msg());
+    const tok1 = t.st.claimBody && t.st.claimBody.token; t.st.pending = pendingWord(4, 2, 0, 0, 70, 0, false);
+    await t.p.click('#dwretry').catch(() => {}); await t.p.waitForSelector('#dwaccept', { timeout: 20000 }).catch(() => {});
+    ok('  …Retry claim reuses the same token and reaches the accept card', !!(await t.p.$('#dwaccept')) && t.st.claimBody.token === tok1 && n === 2, (await t.btns()).slice(0, 120)); await t.b.close(); }
   // 12. game controls desktop: keyboard + pause overlay buttons
   { const t = await open({ wallet: false }); await t.p.evaluate(() => { document.getElementById('dw').className = 'off'; window.SheriffRewards.onStart = () => true; window.__game.startGame(); });
     const x0 = await t.p.evaluate(() => window.__game.player.x); await t.p.keyboard.down('ArrowRight'); await t.p.waitForTimeout(600); await t.p.keyboard.up('ArrowRight');

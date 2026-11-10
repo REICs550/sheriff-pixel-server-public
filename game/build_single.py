@@ -5,7 +5,9 @@ client=sys.argv[1] if len(sys.argv)>1 else 'rewards-client.js'
 out=sys.argv[2] if len(sys.argv)>2 else 'sheriff_pixel_rewards_single.html'
 data={}
 for f in sorted(os.listdir(A)):
-    n,ext=os.path.splitext(f);mime={'.wav':'audio/wav','.jpg':'image/jpeg'}[ext]
+    n,ext=os.path.splitext(f)
+    if "'%s'"%n not in open(os.path.join(d,'game.js')).read(): continue  # skip assets the game never loads
+    mime={'.wav':'audio/wav','.jpg':'image/jpeg'}[ext]
     data[n]='data:%s;base64,'%mime+base64.b64encode(open(os.path.join(A,f),'rb').read()).decode()
 html=open(os.path.join(d,'index.html')).read();js=open(os.path.join(d,client)).read()+'\n'+open(os.path.join(d,'game.js')).read()
 html=html.replace('<script src="rewards-client.js"></script>\n','').replace('<!--ASSETS--><script src="game.js"></script>','<script>window.ASSET_DATA='+json.dumps(data)+';</script>\n<script>\n'+js+'\n</script>')
