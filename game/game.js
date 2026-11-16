@@ -116,7 +116,7 @@ const DOG_TOP = [
   '.........KDDKGGGGGGGGGGn',
   '.........KDDKGGGGGGGGGGK',
   '..........KDKGGGGGGPPKK.',
-  '..K........KCCCCCCKPPK..',
+  '..K........KGGGGGGKPPK..',
   '.KgK..KKKKKGYGGGGGKKK...',
   '.KgKKKGGGGGGGGGGGGK.....',
   '..KKGGGGGGGGGGGGGGK.....',

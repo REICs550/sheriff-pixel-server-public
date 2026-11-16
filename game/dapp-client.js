@@ -42,6 +42,10 @@
   const DOGEOS_CLIENT_ID = window.DOGEOS_CLIENT_ID || '', DOGEOS_SDK = window.DOGEOS_SDK_URL || 'dogeos-connect.js';
   const CONNECT_BTNS = `<button id="dwx">𝕏 Sign in with X (DogeOS wallet)</button> <button id="dwg">G Sign in with Google (DogeOS wallet)</button><br><button id="dwconnect">Connect Wallet</button>`;
   const announced = [];
+  let inMyDoge = false;
+  const isMyDogeInfo = info => !!(info && info.rdns === 'com.mydoge.wallet');
+  const myDogeEntry = () => announced.find(x => isMyDogeInfo(x.info));
+  const connectBtns = () => inMyDoge ? '<button id="dwconnect">Connect MyDoge wallet</button>' : CONNECT_BTNS;
   window.addEventListener('eip6963:announceProvider', e => { const d = e.detail; if (d && d.provider && d.info && !announced.some(x => x.info.uuid === d.info.uuid)) announced.push(d); });
   window.dispatchEvent(new Event('eip6963:requestProvider'));
   const discover = () => new Promise(r => { window.dispatchEvent(new Event('eip6963:requestProvider')); setTimeout(() => r(announced.slice()), 400); });
@@ -107,8 +111,19 @@
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   const rpc = (method, params = []) => eth.request({ method, params });
   const call = data => rpc('eth_call', [{ to: ARCADE, data }, 'latest']);
+  function isUserCancel(e) {
+    if (!e) return false;
+    const c = e.code;
+    // 4001 = user rejected. -1 = MyDoge network-switch cancel/unsupported, or a pending request cancelled by an account switch (message often "Unknown").
+    if (c === 4001 || c === '4001' || c === -1 || c === '-1') return true;
+    return /reject|denied|cancel/i.test(e.message || '');
+  }
+  async function refreshAccount() { // MyDoge does not yet fire accountsChanged; re-read after a cancelled/failed request
+    if (!eth) return;
+    try { const a = await rpc('eth_accounts'); const next = (a && a[0]) || null; if (String(next || '').toLowerCase() !== String(account || '').toLowerCase()) { account = next; if (!account) run = null; } } catch {}
+  }
   function errText(e) {
-    if (e && (e.code === 4001 || /reject|denied|cancel/i.test(e.message || ''))) return 'Transaction rejected in wallet — no DOGE was spent.';
+    if (isUserCancel(e)) return 'Transaction rejected in wallet — no DOGE was spent.';
     const m = (e && (e.data?.message || e.message)) || String(e);
     if (/pool low/.test(m)) return 'Reward pool is low right now — try later (no DOGE spent).';
     if (/pending run/.test(m)) return 'You have an unsigned result from your last run — sign it first (accept the reward or the forfeit). No DOGE spent.';
@@ -152,18 +167,19 @@
     const btns = $('dwbtns'), acct = $('dwacct'); if (!btns) return;
     if (!eth) {
       acct.innerHTML = '';
+      if (inMyDoge) { btns.innerHTML = connectBtns(); return; }
       btns.innerHTML = isMobile
         ? `<small>No wallet found. Open this page in your wallet app's in-app browser (MetaMask, MyDoge…):</small><br><button id="dwmm">Open in MetaMask</button>`
         : `<small>No wallet found. Install MetaMask or MyDoge (or another EVM wallet), then reload.</small><br><button id="dwconnect">Retry</button>`;
       btns.innerHTML = '<button id="dwx">𝕏 Sign in with X (DogeOS wallet)</button> <button id="dwg">G Sign in with Google (DogeOS wallet)</button><br>' + btns.innerHTML;
       return;
     }
-    if (!account) { acct.innerHTML = ''; btns.innerHTML = CONNECT_BTNS; return; }
+    if (!account) { acct.innerHTML = ''; btns.innerHTML = connectBtns(); return; }
     let ok = false; try { ok = String(await rpc('eth_chainId')).toLowerCase() === CHAIN.chainId; } catch {}
-    if (!ok) { acct.innerHTML = `<b>${short(account)}</b> · <span style="color:#ff9e9e">wrong network</span>`; btns.innerHTML = `<button id="dwswitch">Switch to DogeOS Chikyu testnet</button>`; return; }
+    if (!ok) { acct.innerHTML = `<b>${short(account)}</b> · <span style="color:#ff9e9e">wrong network</span> · <button id="dwdisconnect">Disconnect</button>`; btns.innerHTML = `<button id="dwswitch">Switch to DogeOS Chikyu testnet</button>`; return; }
     let bal = 0n; try { bal = await balance(); } catch {}
     if (fee == null) try { fee = BigInt(await call(SEL.entryFee)); } catch {}
-    acct.innerHTML = `<b title="${account}">${short(account)}</b> · ${fmt(bal)} test DOGE` + (extra || '');
+    acct.innerHTML = `<b title="${account}">${short(account)}</b> · ${fmt(bal)} test DOGE` + (extra || '') + ` · <button id="dwdisconnect">Disconnect</button>`;
     const feeTxt = fee != null ? fmt(fee) : '1';
     if (!busy) await syncPending();
     if (reward) { btns.innerHTML = rewardCard(); return; }
@@ -181,9 +197,9 @@
       if (!hooked.has(eth)) { hooked.add(eth); // once per provider (reconnects used to stack duplicate listeners)
         eth.on?.('accountsChanged', a => { account = a[0] || null; run = null; render(); });
         eth.on?.('chainChanged', () => { fee = null; render(); }); }
-      let onChain = false; try { onChain = await ensureChain(); } catch (e) { if (e.code !== 4001) throw e; }
+      let onChain = false; try { onChain = await ensureChain(); } catch (e) { if (!isUserCancel(e)) throw e; }
       if (!onChain) say('Please switch your wallet to DogeOS Chikyu testnet.', true); else say('Connected to DogeOS Chikyu testnet.');
-    } catch (e) { say(e.code === 4001 ? 'Connection request rejected.' : errText(e), true); }
+    } catch (e) { await refreshAccount(); say(isUserCancel(e) ? 'Connection request rejected.' : errText(e), true); }
     render();
   }
   async function waitReceipt(hash) {
@@ -225,7 +241,7 @@
       run = { runId: BigInt(log.topics[1]).toString(), entryTx: hash };
       say(`Paid ✔ <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">entry tx</a> — go, Sheriff!`);
       ui.className = 'mini'; await render(); window.__game && window.__game.startGame();
-    } catch (e) { say(ownerErr(e) || errText(e), true); }
+    } catch (e) { await refreshAccount(); say(ownerErr(e) || errText(e), true); }
     busy = false; render();
   }
   async function signForfeit() {
@@ -241,7 +257,7 @@
       window.SheriffRewards.lastForfeit = { runId: failed.runId, txid: hash, reason: failed.reason };
       say(`Forfeit confirmed on-chain for run #${esc(failed.runId)} — fee added to the pool. <a id="dwftx" href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">forfeit tx</a>`);
       failed = null;
-    } catch (e) { say(ownerErr(e) || (e && e.code === 4001 ? 'Not signed. The run still forfeits automatically after 30 minutes — no refund either way.' : errText(e)), true); }
+    } catch (e) { await refreshAccount(); say(ownerErr(e) || (isUserCancel(e) ? 'Not signed. The run still forfeits automatically after 30 minutes — no refund either way.' : errText(e)), true); }
     busy = false; render();
   }
   async function signAccept() {
@@ -258,7 +274,7 @@
       window.SheriffRewards.lastAccept = { runId: r.runId, txid: hash, rewardWei: r.rewardWei.toString(), amountDoge: fmt(r.rewardWei) };
       say(`✔ Reward accepted — ${fmt(r.rewardWei)} test DOGE paid to your wallet. <a id="dwatx" href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">payout tx</a>`);
       reward = null;
-    } catch (e) { say(ownerErr(e) || (e && e.code === 4001 ? 'Not signed — the reward stays waiting for you, but you can\'t start a new game until you accept it.' : errText(e)), true); }
+    } catch (e) { await refreshAccount(); say(ownerErr(e) || (isUserCancel(e) ? 'Not signed — the reward stays waiting for you, but you can\'t start a new game until you accept it.' : errText(e)), true); }
     busy = false; render();
   }
   function fail(reason, info) {
@@ -271,7 +287,7 @@
     const bt = e.target.closest ? e.target.closest('button') || e.target : e.target; const id = bt.id;
     if (id === 'dwconnect') pickWallet(); else if (id === 'dwx') connectX(); else if (id === 'dwemail') connectX(true); else if (id === 'dwg') connectX(false, 'google');
     else if (/^dwpick\d+$/.test(id)) { const d = $('dwbtns').__list[+bt.dataset.i]; connect(d.provider, d.info.name); }
-    else if (id === 'dwother') connect(window.ethereum, 'Other wallet'); else if (id === 'dwback') render(); else if (id === 'dwswitch') ensureChain().then(render).catch(err => say(errText(err), true));
+    else if (id === 'dwother') connect(window.ethereum, 'Other wallet'); else if (id === 'dwback') render(); else if (id === 'dwswitch') ensureChain().then(render).catch(async err => { await refreshAccount(); say(isUserCancel(err) ? 'Network switch cancelled.' : errText(err), true); render(); }); else if (id === 'dwdisconnect') disconnectWallet();
     else if (id === 'dwpay') pay(); else if (id === 'dwforfeit') signForfeit(); else if (id === 'dwaccept') signAccept(); else if (id === 'dwretry') retryClaim();
     else if (id === 'dwquit') { if (confirm('Quit this run? Your entry fee is forfeited to the pool — no refund.')) fail('quit'); } else if (id === 'dwmm') location.href = 'https://metamask.app.link/dapp/' + location.host + location.pathname;
   });
@@ -319,5 +335,22 @@
     onFail(info) { fail((info && info.reason) || 'died', info); }, quit: () => fail('quit'), signForfeit, signAccept, get reward() { return reward; }, get failed() { return failed; },
     connect, pay, get session() { return session; }, get run() { return run; }, get account() { return account; },
   };
-  if (window.ethereum) { eth = window.ethereum; eth.request({ method: 'eth_accounts' }).then(a => { if (a && a[0]) connect(window.ethereum); }).catch(() => {}); }
+  async function disconnectWallet() {
+    if (run && !confirm('Disconnecting leaves this paid run unsigned. Reconnect with the same wallet to finish it. Disconnect anyway?')) return;
+    try { if (window.DogeOSConnect && window.DogeOSConnect.disconnect) await window.DogeOSConnect.disconnect(); } catch {}
+    account = null; say('Disconnected.'); render();
+  }
+  // Don't call eth_accounts on page load inside MyDoge: on 3.1.1 and earlier it can prompt to connect if the dApp isn't approved yet.
+  (function bootWallet() {
+    let done = false;
+    const finish = md => {
+      if (done) return; done = true;
+      inMyDoge = !!md;
+      if (md) { const p = (myDogeEntry() && myDogeEntry().provider) || window.ethereum; if (p && !account) { eth = p; render(); } return; }
+      if (window.ethereum) { eth = window.ethereum; eth.request({ method: 'eth_accounts' }).then(a => { if (a && a[0]) connect(window.ethereum); }).catch(() => {}); }
+    };
+    const t = setTimeout(() => finish(!!myDogeEntry()), 500);
+    window.addEventListener('eip6963:announceProvider', ev => { if (isMyDogeInfo(ev.detail && ev.detail.info)) { clearTimeout(t); finish(true); } });
+    window.dispatchEvent(new Event('eip6963:requestProvider'));
+  })();
 })();
