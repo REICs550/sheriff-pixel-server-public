@@ -18,11 +18,13 @@ if (require.main === module) (async () => {
   const c = compile(); fs.mkdirSync(B, { recursive: true }); fs.writeFileSync(path.join(B, 'SheriffArcade.json'), JSON.stringify(c, null, 1));
   console.log('compiled SheriffArcade, bytes:', (c.bytecode.length - 2) / 2);
   if (!process.argv.includes('--deploy')) return;
+  const netmod = require('../src/network'); const net = netmod.loadNetwork();
+  if (net.id !== 'testnet') { console.error('Refusing to deploy: NETWORK=' + net.id + ' is not testnet. Mainnet deploy is a deliberate future step (see MAINNET.md).'); process.exit(1); }
   const d = require('../src/dogeos'); const p = new ethers.JsonRpcProvider(d.RPC); await d.assertChain(p);
   const w = new ethers.Wallet(JSON.parse(fs.readFileSync(d.WALLET_FILE, 'utf8')).privateKey, p);
   const k = await new ethers.ContractFactory(c.abi, c.bytecode, w).deploy(...ARGS(CONFIG));
   await k.waitForDeployment(); const dt = k.deploymentTransaction(); const address = await k.getAddress();
   const prev = fs.existsSync(path.join(B, 'arcade-deployment.json')) && JSON.parse(fs.readFileSync(path.join(B, 'arcade-deployment.json'))).address;
-  fs.writeFileSync(path.join(B, 'arcade-deployment.json'), JSON.stringify({ chainId: 6281971, version: 3, address, previous: prev || undefined, deployTx: dt.hash, config: Object.fromEntries(Object.entries(ARGS(CONFIG)[0]).map(([k, v]) => [k, v.toString()])), at: new Date().toISOString() }, null, 1));
+  fs.writeFileSync(path.join(B, 'arcade-deployment.json'), JSON.stringify({ chainId: Number(d.CHAIN_ID), version: 3, address, previous: prev || undefined, deployTx: dt.hash, config: Object.fromEntries(Object.entries(ARGS(CONFIG)[0]).map(([k, v]) => [k, v.toString()])), at: new Date().toISOString() }, null, 1));
   console.log('deploy tx', dt.hash); console.log('deployed', address, d.EXPLORER + '/address/' + address);
 })().catch(e => { console.error(e.message); process.exit(1); });

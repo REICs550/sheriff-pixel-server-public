@@ -1,13 +1,15 @@
-// DogeOS Chikyu TESTNET payout backend (EVM zk-rollup, native gas token DOGE, 18 decimals).
-// TESTNET ONLY: every send verifies chainId === 6281971 and refuses anything else.
+// DogeOS payout backend (EVM zk-rollup, native gas token DOGE, 18 decimals).
+// Network (chain, RPC, explorer, wallet path) comes from src/network.js. Default is
+// Chikyu testnet (6281971). Every send verifies chainId and refuses anything else.
 const fs = require('fs'); const path = require('path');
 const { ethers } = require('ethers');
-const CHAIN_ID = 6281971n;
-const RPC = process.env.DOGEOS_RPC_URL || 'https://rpc.testnet.dogeos.com/';
-const EXPLORER = (process.env.DOGEOS_EXPLORER || 'https://blockscout.testnet.dogeos.com').replace(/\/$/, '');
-const ALT_EXPLORER = 'https://dogeos-testnet.l2scan.co';
-const SECRETS = process.env.SECRETS_DIR || path.join(__dirname, '..', '.secrets');
-const WALLET_FILE = path.join(SECRETS, 'dogeos-wallet.json');
+const netmod = require('./network');
+const net = netmod.loadNetwork();
+const CHAIN_ID = (net.chainId == null || net.chainId === '') ? null : BigInt(net.chainId);
+const RPC = net.rpcUrl;
+const EXPLORER = net.explorer;
+const ALT_EXPLORER = net.altExplorer || EXPLORER;
+const WALLET_FILE = netmod.walletPath(net);
 const KOINU_TO_WEI = 10n ** 10n; // internal amounts are 1e-8 DOGE units; EVM DOGE is 1e-18
 
 /** Accepts 0x + 40 hex. All-lower/all-upper accepted; mixed case must be a valid EIP-55 checksum. */
@@ -22,12 +24,13 @@ const koinuToWei = k => BigInt(Math.round(k)) * KOINU_TO_WEI;
 function loadWallet() {
   if (!fs.existsSync(WALLET_FILE)) throw new Error('missing ' + WALLET_FILE);
   const w = JSON.parse(fs.readFileSync(WALLET_FILE, 'utf8'));
-  if (w.chainId !== 6281971) throw new Error('refusing non-DogeOS-testnet wallet');
+  if (Number(w.chainId) !== Number(net.chainId)) throw new Error('refusing wallet for wrong chain ' + w.chainId + ' (need ' + net.chainId + ')');
   return w;
 }
 const publicAddress = () => loadWallet().address;
 
 async function assertChain(provider) {
+  if (CHAIN_ID == null) throw new Error('DogeOS network is not configured (mainnet values are still TBD; see MAINNET.md)');
   const { chainId } = await provider.getNetwork();
   if (chainId !== CHAIN_ID) throw new Error(`wrong chain ${chainId}; refusing (need ${CHAIN_ID})`);
 }
@@ -61,7 +64,7 @@ const POOL_ABI = ['function payout(address to, uint256 amount)', 'function daily
 function loadDeployment() { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'contracts', 'build', 'deployment.json'), 'utf8')); }
 function createContractPayer({ provider, signer, contract, address, wait = true } = {}) {
   provider ||= makeProvider();
-  if (!contract) { signer ||= new ethers.Wallet(loadWallet().privateKey, provider); contract = new ethers.Contract(address || process.env.REWARD_POOL_ADDRESS || loadDeployment().address, POOL_ABI, signer); }
+  if (!contract) { signer ||= new ethers.Wallet(loadWallet().privateKey, provider); contract = new ethers.Contract(address || process.env.REWARD_POOL_ADDRESS || net.rewardPoolAddress || loadDeployment().address, POOL_ABI, signer); }
   let chain = Promise.resolve();
   return outs => (chain = chain.catch(() => {}).then(async () => {
     await assertChain(provider);
@@ -80,4 +83,4 @@ async function balance(address = publicAddress(), provider = makeProvider()) {
   const wei = await provider.getBalance(address);
   return { address, wei: wei.toString(), doge: ethers.formatEther(wei) };
 }
-module.exports = { createContractPayer, loadDeployment, POOL_ABI, CHAIN_ID, RPC, EXPLORER, ALT_EXPLORER, isEvmAddress, normalize, txUrl, koinuToWei, createPayer, balance, assertChain, publicAddress, WALLET_FILE };
+module.exports = { createContractPayer, loadDeployment, POOL_ABI, CHAIN_ID, RPC, EXPLORER, ALT_EXPLORER, isEvmAddress, normalize, txUrl, koinuToWei, createPayer, balance, assertChain, publicAddress, WALLET_FILE, net };

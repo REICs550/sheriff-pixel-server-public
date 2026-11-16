@@ -12,6 +12,7 @@ const DEFAULTS = {
   baseKoinu: 0.1 * KOINU, perStarKoinu: 0.1 * KOINU, minKoinu: 0.01 * KOINU,
   perAddressDailyKoinu: 1 * KOINU,
   globalDailyKoinu: 20 * KOINU,
+  perPayoutMaxKoinu: 2 * KOINU,   // hard cap on a single payout; network profile can lower this
   mode: process.env.PAYOUT_MODE || 'immediate', // immediate | batch | manual
   maxBalls: 30, maxHits: 2,       // 3 hearts: the 3rd hit ends the run, so a completed run took at most 2 hits
                      // orbs ('balls') in Pixel Gulch; v2 arcade pays per ball on completion only
@@ -69,7 +70,7 @@ function createRewards(opts = {}) {
     const { stars: n, koinu } = computeReward({ colors, timeMs, noDamage: !!noDamage });
     const d = day();
     const addrSoFar = d.byAddr[address] || 0;
-    const amount = Math.min(koinu, cfg.perAddressDailyKoinu - addrSoFar);
+    const amount = Math.min(koinu, cfg.perAddressDailyKoinu - addrSoFar, cfg.perPayoutMaxKoinu);
     if (amount < cfg.minKoinu) throw err('address_daily_cap');
     if (d.total + amount > cfg.globalDailyKoinu) throw err('global_budget_exhausted');
     // commit (token burned before any async work => no double-spend race)

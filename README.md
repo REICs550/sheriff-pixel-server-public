@@ -1,6 +1,6 @@
 # Sheriff Pixel — TESTNET reward prototype
 
-**Dogecoin TESTNET only. tDOGE has no value. No mainnet code paths exist.** The live site (REICs550/sheriff-pixel) is untouched.
+**Default is DogeOS Chikyu TESTNET only. tDOGE has no value.** The live site (REICs550/sheriff-pixel) stays on testnet until a deliberate, reviewed cutover. Network profiles live in `src/network.js` (`NETWORK=testnet|mainnet`). Mainnet values are TBD and the server/page build will refuse to run in mainnet mode until they are filled — see **[MAINNET.md](MAINNET.md)**. Do not deploy contracts or move mainnet funds until that checklist is complete.
 
 ## Layout
 - `src/server.js` — Express API: `POST /session`, `POST /claim`, `GET /health`, admin: `GET /admin/queue`, `POST /admin/{approve,reject,flush,mode}` (Bearer `ADMIN_TOKEN`). Also serves `game/` for local play.
@@ -37,8 +37,8 @@ Faucet: https://faucet.doge.toys (reCAPTCHA → needs a human). Send to the hot 
 **Cloudflare Worker:** `src/rewards.js` logic is portable; swap `fs` persistence for a Durable Object (needed for atomic single-use tokens/caps) or KV, Express for a `fetch` handler, and keep the WIF in `wrangler secret`. bitcoinjs-lib + tiny-secp256k1 (WASM) need `nodejs_compat`; `@noble/secp256k1` is an easier drop-in.
 Then point the game at it with `?rewards=` (only in a test copy).
 
-## What a mainnet switch would require (NOT implemented)
-Legal/compliance review (paying money for game results can be gambling/sweepstakes/money-transmission depending on jurisdiction; tax/KYC thresholds; ToS & age gating) · real anti-cheat (server-side replay of the input log or authoritative game server, account/identity, captcha, device/IP reputation) · persistent atomic DB · key custody (HSM/KMS or custodial payout API, small hot-wallet float with alerts, cold reserve) · mainnet params added deliberately (pubKeyHash 0x1e, wif 0x9e) plus a paid, reliable node/API · monitoring, fee management, kill switch, and keeping manual approval on initially.
+## Mainnet
+Prepared but not live. Fill in the placeholders, use a separate prize wallet, and follow the checklist in **[MAINNET.md](MAINNET.md)**. `NETWORK` defaults to `testnet`.
 
 ## DogeOS Chikyu TESTNET backend (EVM zk-rollup) — TESTNET ONLY
 

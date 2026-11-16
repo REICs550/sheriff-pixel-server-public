@@ -38,24 +38,30 @@ function createApp({ rewards, payer, arcade, network = 'dogecoin-testnet', admin
 }
 
 if (require.main === module) {
-  const backend = process.env.PAYOUT_BACKEND || 'l1'; // l1 (Dogecoin L1 testnet) | dogeos (DogeOS Chikyu testnet)
+  const netmod = require('./network');
+  const net = netmod.loadNetwork(); // NETWORK=testnet|mainnet, default testnet
+  netmod.assertNetworkReady(net); // mainnet: all values set + a prize wallet that is not the testnet key
+  const backend = process.env.PAYOUT_BACKEND || 'l1'; // l1 (Dogecoin L1) | dogeos (DogeOS EVM)
   fs.mkdirSync(path.join(__dirname, '..', 'data'), { recursive: true });
   let w, payer, network, extra = {};
   if (backend === 'dogeos') {
-    const d = require('./dogeos'); w = { address: d.publicAddress() }; network = 'dogeos-chikyu-testnet';
-    extra = { validateAddress: d.isEvmAddress, normalizeAddress: d.normalize };
+    const d = require('./dogeos'); w = { address: d.publicAddress() }; network = net.name;
+    extra = { validateAddress: d.isEvmAddress, normalizeAddress: d.normalize, ...netmod.rewardsOpts(net) };
     const real = process.env.PAYOUT_VIA === 'direct' ? d.createPayer() : d.createContractPayer();
     payer = process.env.DRY_RUN === '1' ? async outs => ({ txid: 'dry-run', dryRun: true, outs }) : real;
   } else if (backend === 'l1') {
+    if (net.id === 'mainnet') throw new Error('l1 payout backend is not wired for DogeOS mainnet; use PAYOUT_BACKEND=dogeos');
     const wallet = require('./wallet'); w = wallet.ensureWallet(); network = 'dogecoin-testnet';
     payer = outs => wallet.pay(outs, { dryRun: process.env.DRY_RUN === '1' });
+    extra = { ...netmod.rewardsOpts(net) };
   } else throw new Error('unknown PAYOUT_BACKEND ' + backend);
-  const rewards = createRewards({ statePath: path.join(__dirname, '..', 'data', `state-${backend}.json`), ...extra });
+  const rewards = createRewards({ statePath: path.join(__dirname, '..', 'data', netmod.stateFileName(backend, net)), ...extra });
   const arcade = backend === 'dogeos' && process.env.ARCADE !== '0' ? require('./arcade').createArcadeChain() : undefined;
   const app = createApp({ rewards, payer, arcade, network });
   if (process.env.SERVE_GAME !== '0') app.use('/', express.static(path.join(__dirname, '..', 'game')));
   if (rewards.cfg.mode === 'batch') setInterval(() => rewards.flush(payer).catch(() => {}), +(process.env.BATCH_INTERVAL_MS || 600000));
   const port = +(process.env.PORT || 8787);
-  app.listen(port, () => console.log(`sheriff-rewards (TESTNET, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=' + arcade.address() : ''} hot wallet=${w.address}`));
+  const tag = net.isTestnet ? 'TESTNET' : 'MAINNET';
+  app.listen(port, () => console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=' + arcade.address() : ''} hot wallet=${w.address}`));
 }
 module.exports = { createApp };

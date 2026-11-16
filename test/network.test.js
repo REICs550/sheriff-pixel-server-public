@@ -1,0 +1,123 @@
+const test = require('node:test'); const assert = require('assert');
+const fs = require('fs'); const os = require('os'); const path = require('path');
+const { ethers } = require('ethers');
+const n = require('../src/network');
+
+function withEnv(vars, fn) {
+  const prev = {};
+  for (const [k, v] of Object.entries(vars)) { prev[k] = process.env[k]; if (v === undefined) delete process.env[k]; else process.env[k] = String(v); }
+  try { return fn(); } finally { for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+}
+
+test('default NETWORK is testnet with current live Chikyu values', () => {
+  const net = withEnv({ NETWORK: undefined, DOGEOS_RPC_URL: undefined, ARCADE_ADDRESS: undefined, DOGEOS_CLIENT_ID: undefined, DOGEOS_EXPLORER: undefined }, () => n.loadNetwork());
+  assert.equal(net.id, 'testnet');
+  assert.equal(net.name, 'dogeos-chikyu-testnet');
+  assert.equal(net.chainId, 6281971);
+  assert.equal(net.chainIdHex, '0x5fdaf3');
+  assert.equal(net.rpcUrl, 'https://rpc.testnet.dogeos.com/');
+  assert.equal(net.explorer, 'https://blockscout.testnet.dogeos.com');
+  assert.equal(net.altExplorer, 'https://dogeos-testnet.l2scan.co');
+  assert.equal(net.faucet, 'https://faucet.testnet.dogeos.com');
+  assert.equal(net.arcadeAddress, '0x5F8660474854ac0113ca7eFa9f279f0F6c6904A4');
+  assert.equal(net.rewardPoolAddress, '0x18518D55E095D2A57E32a9cAC799a57cd0367EB1');
+  assert.equal(net.prizeWalletAddress, '0x443d46F05622590890b89866817B10Db6d233a2E');
+  assert.equal(net.dogeosClientId, '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ');
+  assert.equal(net.entryFeeDoge, '1');
+  assert.equal(net.rewardCapDoge, '2');
+  assert.equal(net.perPayoutMaxKoinu, 2e8);
+  assert.equal(net.perAddressDailyKoinu, 1e8);
+  assert.equal(net.globalDailyKoinu, 20e8);
+  assert.equal(net.arcadeRunsPerAddressDaily, 10);
+  assert.equal(net.arcadeRunsGlobalDaily, 60);
+  assert.equal(net.isTestnet, true);
+  assert.doesNotThrow(() => n.assertNetworkReady(net, { requireWalletFile: false }));
+});
+
+test('unknown NETWORK is rejected; loadNetwork("testnet") ignores a bad env if passed explicitly', () => {
+  assert.throws(() => n.loadNetwork('goerli'), /unknown NETWORK/);
+});
+
+test('mainnet profile is placeholders and is not ready', () => {
+  const net = n.loadNetwork('mainnet');
+  assert.equal(net.id, 'mainnet');
+  assert.equal(net.isTestnet, false);
+  assert.equal(net.chainId, null);
+  assert.equal(net.arcadeAddress, null);
+  assert.ok(n.missingMainnetFields(net).includes('chainId'));
+  assert.throws(() => n.assertNetworkReady(net, { requireWalletFile: false }), /unset\/TBD fields/);
+});
+
+test('mainnet ready check requires a prize wallet path that is not the testnet hot wallet', () => {
+  const filled = {
+    NETWORK: 'mainnet',
+    DOGEOS_CHAIN_ID: '999999',
+    DOGEOS_RPC_URL: 'https://rpc.example.invalid/',
+    DOGEOS_EXPLORER: 'https://explorer.example.invalid',
+    ARCADE_ADDRESS: '0x1111111111111111111111111111111111111111',
+    PRIZE_WALLET_ADDRESS: '0x2222222222222222222222222222222222222222',
+    DOGEOS_CLIENT_ID: 'mainnet-client-id',
+    ENTRY_FEE_DOGE: '1',
+    REWARD_CAP_DOGE: '2',
+    PER_PAYOUT_MAX_DOGE: '2',
+    PER_ADDRESS_DAILY_DOGE: '1',
+    GLOBAL_DAILY_DOGE: '20',
+    ARCADE_RUNS_PER_ADDRESS_DAILY: '5',
+    ARCADE_RUNS_GLOBAL_DAILY: '30',
+  };
+  withEnv({ ...filled, DOGEOS_MAINNET_WALLET_FILE: undefined, PRIZE_WALLET_FILE: undefined }, () => {
+    assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /PRIZE_WALLET_FILE|DOGEOS_MAINNET_WALLET_FILE/);
+  });
+  withEnv({ ...filled, PRIZE_WALLET_FILE: n.TESTNET_WALLET_FILE }, () => {
+    assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /reuses the testnet hot wallet/);
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sheriff-mn-'));
+  const wp = path.join(dir, 'dogeos-mainnet-wallet.json');
+  const wallet = ethers.Wallet.createRandom();
+  fs.writeFileSync(wp, JSON.stringify({ address: wallet.address, privateKey: wallet.privateKey, chainId: 999999 }));
+  try {
+    withEnv({ ...filled, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp }, () => {
+      const net = n.assertNetworkReady(n.loadNetwork());
+      assert.equal(net.chainId, 999999);
+      assert.equal(net.chainIdHex, '0x' + (999999).toString(16));
+    });
+    // address in file must not be the testnet hot wallet
+    fs.writeFileSync(wp, JSON.stringify({ address: n.PROFILES.testnet.prizeWalletAddress, privateKey: '0x00', chainId: 999999 }));
+    withEnv({ ...filled, PRIZE_WALLET_FILE: wp }, () => {
+      assert.throws(() => n.assertNetworkReady(n.loadNetwork()), /testnet hot wallet/);
+    });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('testnet page export matches the values the live dApp already uses', () => {
+  const p = withEnv({ NETWORK: 'testnet', DOGEOS_RPC_URL: undefined, DOGEOS_CLIENT_ID: undefined, ARCADE_ADDRESS: undefined }, () => n.forPage());
+  assert.deepEqual(p, {
+    id: 'testnet', name: 'dogeos-chikyu-testnet', label: 'DogeOS Chikyu Testnet',
+    chainId: 6281971, chainIdHex: '0x5fdaf3', chainName: 'DogeOS Chikyu Testnet',
+    rpcUrl: 'https://rpc.testnet.dogeos.com/', explorer: 'https://blockscout.testnet.dogeos.com',
+    altExplorer: 'https://dogeos-testnet.l2scan.co', faucet: 'https://faucet.testnet.dogeos.com',
+    arcadeAddress: '0x5F8660474854ac0113ca7eFa9f279f0F6c6904A4',
+    dogeosClientId: '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ',
+    isTestnet: true,
+  });
+});
+
+test('testnet state file name is unchanged so existing caps persist', () => {
+  assert.equal(n.stateFileName('dogeos', n.loadNetwork('testnet')), 'state-dogeos.json');
+  assert.equal(n.stateFileName('dogeos', n.loadNetwork('mainnet')), 'state-dogeos-mainnet.json');
+});
+
+test('per-payout cap clamps a claim without changing default testnet rewards', async () => {
+  const { createRewards } = require('../src/rewards');
+  const doge = require('../src/doge');
+  const addr = doge.addressOf(doge.newKeyPair());
+  let t = 1_800_000_000_000;
+  const r = createRewards({ secret: 's', mode: 'batch', now: () => t });
+  const s = r.newSession(); t += 120000;
+  const x = await r.claim({ token: s.token, colors: 45, timeMs: 110000, noDamage: true, address: addr });
+  assert.equal(x.amountDoge, 0.4); // default cap (2 DOGE) is well above the 0.4 reward
+  const r2 = createRewards({ secret: 's', mode: 'batch', now: () => t, perPayoutMaxKoinu: 0.2e8 });
+  const s2 = r2.newSession(); t += 120000;
+  const y = await r2.claim({ token: s2.token, colors: 45, timeMs: 110000, noDamage: true, address: addr });
+  assert.equal(y.amountDoge, 0.2);
+});

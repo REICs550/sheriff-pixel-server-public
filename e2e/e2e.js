@@ -3,7 +3,7 @@ const { chromium } = require('playwright'); const { spawn } = require('child_pro
 const doge = require('../src/doge'); const { ethers } = require('ethers');
 const BACKEND = process.env.E2E_BACKEND || 'dogeos';
 (async () => {
-  const port = 8799; const env = { ...process.env, PORT: port, PAYOUT_MODE: 'manual', ADMIN_TOKEN: 'e2e', SESSION_SECRET: 'e2e', PAYOUT_BACKEND: BACKEND };
+  const port = 8799; const env = { ...process.env, PORT: port, PAYOUT_MODE: 'manual', ADMIN_TOKEN: 'e2e', SESSION_SECRET: 'e2e', PAYOUT_BACKEND: BACKEND, ARCADE: process.env.ARCADE || '0' }; // free-game /session has no runId; keep arcade off unless the caller sets it
   const srv = spawn('node', ['src/server.js'], { cwd: path.join(__dirname, '..'), env, stdio: 'inherit' });
   await new Promise(r => setTimeout(r, 1500));
   const b = await chromium.launch(); const p = await b.newPage(); let ok = false;

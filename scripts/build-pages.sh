@@ -4,7 +4,10 @@
 #   play-dapp.html = pay-to-play: game/dapp-client.js + game/game.js + ethers + owner-proof (scripts/build-dapp-page.py)
 # game/game.js is the single source of the game; its reward hooks are no-ops on the free page.
 set -e; cd "$(dirname "$0")/.."; PAGES=${PAGES:-/workspace/sheriff-pixel-pages}; FREE=/workspace/sheriffpixel-game
-export DOGEOS_CLIENT_ID=${DOGEOS_CLIENT_ID:-7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ} # public client id
+export NETWORK=${NETWORK:-testnet} # testnet (default, current live behavior) | mainnet (refuses until MAINNET.md values are filled)
+# Client id and the rest of the network profile come from src/network.js (env overlays still win).
+export DOGEOS_CLIENT_ID=${DOGEOS_CLIENT_ID:-$(node -e "process.stdout.write(String(require('./src/network').loadNetwork().dogeosClientId||''))")}
+if [ "$NETWORK" = mainnet ]; then node -e "require('./src/network').assertNetworkReady(require('./src/network').loadNetwork(),{requireWalletFile:false})"; fi
 cp game/game.js $FREE/game.js && (cd $FREE && python3 build_single.py >/dev/null) && cp $FREE/sheriff_pixel_single.html $PAGES/index.html
 python3 game/build_single.py dapp-client.js sheriff_pixel_dapp_single.html >/dev/null
 python3 scripts/build-dapp-page.py "$(cat logs/tunnel-url.txt 2>/dev/null || echo https://localhost)" $PAGES/play-dapp.html

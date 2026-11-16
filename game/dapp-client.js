@@ -1,4 +1,5 @@
-// Sheriff Pixel — TESTNET pay-to-play dApp client (DogeOS Chikyu testnet, chain 6281971). Test DOGE has no value.
+// Sheriff Pixel — pay-to-play dApp client. Defaults to DogeOS Chikyu testnet (chain 6281971, test DOGE has no value).
+// Network settings come from window.SHERIFF_NETWORK (injected at build time from src/network.js); testnet fallbacks match the live site.
 // Flow: Connect Wallet (EIP-1193) -> switch/add DogeOS Chikyu -> Pay entry fee via SheriffArcade.enter() -> play ->
 // beat the boss -> backend verifies and posts the result (submitResult) -> PLAYER signs acceptReward(...) -> reward paid.
 // v3 rules: reward ONLY for beating the High Noon boss: clamp(0.5 + 0.03/orb + time bonus (0.6 at <=2:00 -> 0 at 5:00) - 0.2/hit, 0.5, 2).
@@ -18,8 +19,9 @@
   }) : Promise.resolve();
   let apiReady = refreshApi();
   const PCK = 'sheriffPendingClaim'; let pendingClaim = null; // boss beaten but the claim didn't reach the server: retry, never forfeit
-  const EXPLORER = 'https://blockscout.testnet.dogeos.com', FAUCET = 'https://faucet.testnet.dogeos.com';
-  const CHAIN = { chainId: '0x5fdaf3', chainName: 'DogeOS Chikyu Testnet', nativeCurrency: { name: 'Doge', symbol: 'DOGE', decimals: 18 }, rpcUrls: ['https://rpc.testnet.dogeos.com/'], blockExplorerUrls: [EXPLORER] };
+  const NET = window.SHERIFF_NETWORK || {};
+  const EXPLORER = NET.explorer || 'https://blockscout.testnet.dogeos.com', FAUCET = NET.faucet || 'https://faucet.testnet.dogeos.com';
+  const CHAIN = { chainId: NET.chainIdHex || '0x5fdaf3', chainName: NET.chainName || NET.label || 'DogeOS Chikyu Testnet', nativeCurrency: { name: 'Doge', symbol: 'DOGE', decimals: 18 }, rpcUrls: [NET.rpcUrl || 'https://rpc.testnet.dogeos.com/'], blockExplorerUrls: [EXPLORER] };
   const SEL = { enter: '0xe97dcb62', entryFee: '0x072ea61c', paused: '0x5c975abb', available: '0x48a0d754', maxReward: '0x66a78e6c', forfeit: '0x6f44d369', accept: '0x6ab5f778', pendingOf: '0xf44136a1', runs: '0xae66f57c' };
   const RUN_STARTED = '0x8279b986fcf73126dd2ae7f66849bf28a0a143831f7509ef40dbfb9e345defc0';
   let eth = null, account = null, run = null, session = null, fee = null, busy = false, failed = null, reward = null;
@@ -103,7 +105,9 @@
 <div id="dwacct"></div><div id="dwbtns">${CONNECT_BTNS}</div><div id="dwmsg"></div>
 <div class="big"><small>No test DOGE? <a href="${FAUCET}" target="_blank" rel="noopener">Get some from the faucet</a> · <a id="dwcontract" target="_blank" rel="noopener" href="${EXPLORER}/address/${ARCADE}">contract</a></small></div></div>`;
   const banner = document.createElement('div'); banner.id = 'tnet';
-  banner.innerHTML = `⚠ TESTNET — DogeOS Chikyu (chain 6281971) · test DOGE has no value · <a href="${FAUCET}" target="_blank" rel="noopener">faucet</a>`;
+  banner.innerHTML = (NET.isTestnet === false)
+      ? `⚠ MAINNET — ${CHAIN.chainName} (chain ${NET.chainId || CHAIN.chainId})`
+      : `⚠ TESTNET — DogeOS Chikyu (chain 6281971) · test DOGE has no value · <a href="${FAUCET}" target="_blank" rel="noopener">faucet</a>`;
   document.addEventListener('DOMContentLoaded', () => { document.body.appendChild(banner); document.body.appendChild(ui); inAppBanner(); render(); });
   ['keydown', 'keyup', 'pointerdown', 'touchstart'].forEach(ev => ui.addEventListener(ev, e => e.stopPropagation()));
   const $ = id => document.getElementById(id);

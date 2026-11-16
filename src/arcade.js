@@ -1,4 +1,4 @@
-// SheriffArcade v3 (DogeOS Chikyu TESTNET) chain adapter: verify a paid run, post its verified result on-chain.
+// SheriffArcade v3 chain adapter: verify a paid run, post its verified result on-chain. Default network is Chikyu testnet.
 const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers'); const d = require('./dogeos');
 const ARCADE_ABI = [
   'function runs(uint256) view returns (address player, uint64 startedAt, uint8 status, uint8 orbs, uint8 hits, uint32 timeSec, uint128 fee, uint128 reward)',
@@ -21,7 +21,7 @@ const doge = w => Number(BigInt(w) / 10n ** 12n) / 1e6;
 function createArcadeChain({ provider, signer, contract, address, wait = true } = {}) {
   provider ||= new ethers.JsonRpcProvider(d.RPC);
   if (!contract) { signer ||= new ethers.Wallet(JSON.parse(fs.readFileSync(d.WALLET_FILE, 'utf8')).privateKey, provider);
-    contract = new ethers.Contract(address || process.env.ARCADE_ADDRESS || loadArcadeDeployment().address, ARCADE_ABI, signer); }
+    contract = new ethers.Contract(address || process.env.ARCADE_ADDRESS || d.net?.arcadeAddress || loadArcadeDeployment().address, ARCADE_ABI, signer); }
   let ttl = null, q = Promise.resolve();
   return {
     address: () => contract.target,

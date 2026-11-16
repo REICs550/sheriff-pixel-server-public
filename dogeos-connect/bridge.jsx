@@ -3,9 +3,10 @@ import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { WalletConnectProvider, useWalletConnect, useAccount, useConnectors, ChainTypeEnum } from "@dogeos/dogeos-sdk";
 import "@dogeos/dogeos-sdk/style.css";
-const chikyu = { id: 6281971, name: "DogeOS Chikyū Testnet", nativeCurrency: { name: "DOGE", symbol: "DOGE", decimals: 18 },
-  rpcUrls: { default: { http: ["https://rpc.testnet.dogeos.com/"] } },
-  blockExplorers: { default: { name: "DogeOS L2Scan", url: "https://dogeos-testnet.l2scan.co" } }, testnet: true };
+const net = window.SHERIFF_NETWORK || {};
+const chikyu = { id: net.chainId || 6281971, name: net.label || net.chainName || "DogeOS Chikyū Testnet", nativeCurrency: { name: "DOGE", symbol: "DOGE", decimals: 18 },
+  rpcUrls: { default: { http: [net.rpcUrl || "https://rpc.testnet.dogeos.com/"] } },
+  blockExplorers: { default: { name: "DogeOS L2Scan", url: net.altExplorer || net.explorer || "https://dogeos-testnet.l2scan.co" } }, testnet: net.isTestnet !== false };
 let waiters = []; let api = null; let cur = null; // cur = latest {connected, address, provider} snapshot
 function settle(ok, v) { const ws = waiters.splice(0); ws.forEach(w => ok ? w.res(v) : w.rej(v)); }
 function Bridge() {
