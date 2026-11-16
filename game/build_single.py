@@ -7,7 +7,8 @@ data={}
 for f in sorted(os.listdir(A)):
     n,ext=os.path.splitext(f)
     if "'%s'"%n not in open(os.path.join(d,'game.js')).read(): continue  # skip assets the game never loads
-    mime={'.wav':'audio/wav','.jpg':'image/jpeg'}[ext]
+    if ext=='.jpg' and os.path.exists(os.path.join(A,n+'.png')): continue  # prefer lossless png
+    mime={'.wav':'audio/wav','.jpg':'image/jpeg','.png':'image/png'}[ext]
     data[n]='data:%s;base64,'%mime+base64.b64encode(open(os.path.join(A,f),'rb').read()).decode()
 html=open(os.path.join(d,'index.html')).read();js=open(os.path.join(d,client)).read()+'\n'+open(os.path.join(d,'game.js')).read()
 html=html.replace('<script src="rewards-client.js"></script>\n','').replace('<!--ASSETS--><script src="game.js"></script>','<script>window.ASSET_DATA='+json.dumps(data)+';</script>\n<script>\n'+js+'\n</script>')

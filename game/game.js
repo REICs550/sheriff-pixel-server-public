@@ -6,7 +6,7 @@ cv.width = W * S; cv.height = H * S;
 const ctx = cv.getContext('2d');
 const AD = window.ASSET_DATA || {};
 const src = (n, ext) => AD[n] || ('assets/' + n + '.' + ext);
-const imgTitle = new Image(); imgTitle.src = src('title', 'jpg');
+const imgTitle = new Image(); imgTitle.src = src('title', 'png');
 
 // ---------- helpers ----------
 const lerp = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => v < a ? a : v > b ? b : v;
