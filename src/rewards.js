@@ -17,6 +17,9 @@ const DEFAULTS = {
   maxBalls: 30, maxHits: 2,       // 3 hearts: the 3rd hit ends the run, so a completed run took at most 2 hits
                      // orbs ('balls') in Pixel Gulch; v2 arcade pays per ball on completion only
   arcadeRunsPerAddressDaily: 10, arcadeRunsGlobalDaily: 60, // pay-to-play caps (each run already cost the player the fee)
+  arcadeEntriesPerAddressDaily: 0, // responsible play: paid entries per wallet per UTC day (0 = off); counted at /session, checked before paying
+  tiers: null,                     // public tier list from src/network.js (publicTiers); null = v3-style single tier, no tier checks
+  termsVersion: null,              // when set, /session + /eligibility require {termsVersion, ageConfirmed: true}
   statePath: null,
   validateAddress: isTestnetAddress, // swapped for EVM check when PAYOUT_BACKEND=dogeos
   normalizeAddress: a => a,
@@ -96,11 +99,51 @@ function createRewards(opts = {}) {
     if (r.chainNow > r.expiresAt) throw err('run_expired');
     return r;
   }
-  async function newArcadeSession(arcade, body) {
+  const koinuOfWei = w => Number(BigInt(w) / 10n ** 10n);
+  const tierOf = i => (cfg.tiers || []).find(t => t.index === i);
+  function checkTerms(body) {
+    if (!cfg.termsVersion) return;
+    if (body.ageConfirmed !== true || body.termsVersion !== cfg.termsVersion) throw err('terms_not_accepted');
+  }
+  function checkTierOnChain(r, body) { // the paid amount must match the chosen tier (contract enforces it too; this double-checks config drift)
+    if (!cfg.tiers) return;
+    const t = tierOf(r.tier); if (!t || !t.offered) throw err('tier_not_offered');
+    if (r.feeWei !== undefined && BigInt(r.feeWei) !== BigInt(Math.round(Number(t.feeDoge) * 1e8)) * 10n ** 10n) throw err('tier_fee_mismatch');
+    if (body.tier !== undefined && body.tier !== null && Number(body.tier) !== r.tier) throw err('tier_mismatch');
+    if (cfg.perPayoutMaxKoinu && Math.round(t.maxNetDoge * KOINU) > cfg.perPayoutMaxKoinu) throw err('tier_over_payout_cap');
+  }
+  /** Pre-payment check for the page: region, terms, entry limit, tier offered, per-payout cap, daily payout budget. Never throws. */
+  function eligibility({ player, geo } = {}) {
+    const d = day(); const addr = player && cfg.validateAddress(player) ? cfg.normalizeAddress(player) : null;
+    const entries = addr ? ((d.entriesByAddr || {})[addr] || 0) : 0, limit = cfg.arcadeEntriesPerAddressDaily || 0;
+    const paid = Math.round((d.arcadePaidKoinu || 0)), budget = cfg.globalDailyKoinu;
+    const tiers = (cfg.tiers || []).map(t => { const maxNet = Math.round(t.maxNetDoge * KOINU); let reason = null;
+      if (!t.offered) reason = 'tier_not_offered';
+      else if (cfg.perPayoutMaxKoinu && maxNet > cfg.perPayoutMaxKoinu) reason = 'tier_over_payout_cap';
+      else if (budget && paid + maxNet > budget) reason = 'daily_budget';
+      return { ...t, allowed: !reason, reason }; });
+    let reason = null;
+    if (geo && !geo.allowed) reason = 'region_blocked';
+    else if (limit && entries >= limit) reason = 'daily_entry_limit';
+    else if ((d.runsByAddr || {})[addr] >= cfg.arcadeRunsPerAddressDaily) reason = 'address_daily_cap';
+    else if ((d.runs || 0) >= cfg.arcadeRunsGlobalDaily) reason = 'global_budget_exhausted';
+    return { ok: !reason && (!cfg.tiers || tiers.some(t => t.allowed)), reason: reason || (cfg.tiers && !tiers.some(t => t.allowed) ? 'no_tier_available' : null),
+      entriesToday: entries, entryLimit: limit, payoutBudgetLeftDoge: budget ? Math.max(0, budget - paid) / KOINU : null, perPayoutMaxDoge: cfg.perPayoutMaxKoinu / KOINU,
+      termsVersion: cfg.termsVersion, tiers, region: geo ? { country: geo.country, region: geo.region, blocked: geo.blocked, enforced: geo.enforced, mode: geo.mode, source: geo.source } : null };
+  }
+  async function newArcadeSession(arcade, body, ctx = {}) {
     const { runId, player } = body || {}; const rid = typeof runId === 'number' ? String(runId) : runId;
     const r = await checkRun(arcade, rid, player);
-    const s = newSession({ runId: rid, player: cfg.normalizeAddress(player) });
-    return { ...s, runId: rid, runExpiresAt: r.expiresAt };
+    if (ctx.geo && !ctx.geo.allowed) throw err('region_blocked'); // backstop for anyone skipping the page's pre-check (admin can refund(runId))
+    checkTerms(body || {}); checkTierOnChain(r, body || {});
+    const addr = cfg.normalizeAddress(player), d = day(), key = rk(arcade, rid);
+    if (!(st.sessionRuns ||= {})[key]) { // count each paid run once toward the daily entry limit
+      const n = ((d.entriesByAddr ||= {})[addr] || 0);
+      if (cfg.arcadeEntriesPerAddressDaily && n >= cfg.arcadeEntriesPerAddressDaily) throw err('daily_entry_limit');
+      d.entriesByAddr[addr] = n + 1; st.sessionRuns[key] = { at: now(), tier: r.tier, termsVersion: body.termsVersion || null, ageConfirmed: body.ageConfirmed === true }; persist();
+    }
+    const s = newSession({ runId: rid, player: addr, tier: r.tier });
+    return { ...s, runId: rid, runExpiresAt: r.expiresAt, tier: r.tier };
   }
   // v3: reward only after beating the boss; backend verifies + posts the result, the PLAYER signs acceptReward to get paid.
   async function claimArcade(body, arcade) {
@@ -124,12 +167,15 @@ function createRewards(opts = {}) {
     (st.usedRuns ||= {})[rk(arcade, p.runId)] = now(); st.used[p.sid] = now(); d.runsByAddr[addr] = (d.runsByAddr[addr] || 0) + 1; d.runs = (d.runs || 0) + 1;
     const item = { id: p.sid, runId: p.runId, address: addr, colors, timeMs, timeSec, hits, at: now(), balls, status: 'resolving' };
     (st.arcade ||= []).push(item); persist();
-    let breakdown;
-    try { breakdown = await arcade.quote(balls, timeSec, hits);
-      const r = await arcade.submitResult(p.runId, balls, timeSec, hits); Object.assign(item, { status: 'awaiting_signature', txid: r.txid, url: r.url, rewardWei: r.rewardWei || breakdown.totalWei }); }
-    catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[rk(arcade, p.runId)]; delete st.used[p.sid]; d.runsByAddr[addr]--; d.runs--; } // chain hiccup: undo everything so the same token can retry
+    let breakdown; const tier = p.tier || 0;
+    try { breakdown = await arcade.quote(balls, timeSec, hits, tier);
+      if (cfg.tiers && cfg.perPayoutMaxKoinu && koinuOfWei(breakdown.totalWei) > cfg.perPayoutMaxKoinu) throw Object.assign(new Error('over per-payout cap'), { capped: true });
+      const r = await arcade.submitResult(p.runId, balls, timeSec, hits); Object.assign(item, { status: 'awaiting_signature', txid: r.txid, url: r.url, tier, rewardWei: r.rewardWei || breakdown.totalWei, houseFeeWei: r.houseFeeWei || breakdown.houseFeeWei });
+      d.arcadePaidKoinu = (d.arcadePaidKoinu || 0) + koinuOfWei(item.rewardWei); d.arcadeFeesKoinu = (d.arcadeFeesKoinu || 0) + koinuOfWei(item.houseFeeWei || '0'); }
+    catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[rk(arcade, p.runId)]; delete st.used[p.sid]; d.runsByAddr[addr]--; d.runs--; if (e.capped) { persist(); throw err('over_payout_cap'); } } // chain hiccup: undo everything so the same token can retry
     persist();
-    return { id: item.id, runId: item.runId, status: item.status, balls, timeSec, hits, address: addr, txid: item.txid, url: item.url,
+    return { id: item.id, runId: item.runId, status: item.status, balls, timeSec, hits, tier, address: addr, txid: item.txid, url: item.url,
+      houseFeeWei: item.houseFeeWei, houseFeeDoge: item.houseFeeWei ? Number(BigInt(item.houseFeeWei) / 10n ** 12n) / 1e6 : undefined,
       rewardWei: item.rewardWei, amountDoge: item.rewardWei ? Number(BigInt(item.rewardWei) / 10n ** 12n) / 1e6 : undefined, breakdown: item.status === 'failed' ? undefined : breakdown, error: item.error };
   }
   async function settle(items, payer) {
@@ -149,7 +195,7 @@ function createRewards(opts = {}) {
   }
   function reject(ids) { const r = st.queue.filter(q => ids.includes(q.id)); r.forEach(i => { const d = st.days[new Date(i.at).toISOString().slice(0,10)]; if (d) { d.total -= i.koinu; d.byAddr[i.address] -= i.koinu; } }); st.queue = st.queue.filter(q => !ids.includes(q.id)); persist(); return r.length; }
   const publicItem = i => ({ id: i.id, status: i.status, amountDoge: i.koinu / KOINU, stars: i.stars, address: i.address, txid: i.txid, url: i.url, error: i.error });
-  return { cfg, newSession, newArcadeSession, claimArcade, verifyToken, computeReward, claim, flush, reject, state: () => st, setMode: m => { cfg.mode = m; } };
+  return { cfg, newSession, newArcadeSession, eligibility, claimArcade, verifyToken, computeReward, claim, flush, reject, state: () => st, setMode: m => { cfg.mode = m; } };
 }
 function err(code) { const e = new Error(code); e.code = code; return e; }
 module.exports = { createRewards };

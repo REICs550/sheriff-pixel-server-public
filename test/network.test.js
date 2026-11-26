@@ -19,13 +19,14 @@ test('default NETWORK is testnet with current live Chikyu values', () => {
   assert.equal(net.explorer, 'https://blockscout.testnet.dogeos.com');
   assert.equal(net.altExplorer, 'https://dogeos-testnet.l2scan.co');
   assert.equal(net.faucet, 'https://faucet.testnet.dogeos.com');
-  assert.equal(net.arcadeAddress, '0x5F8660474854ac0113ca7eFa9f279f0F6c6904A4');
+  assert.equal(net.arcadeAddress, '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a');
   assert.equal(net.rewardPoolAddress, '0x18518D55E095D2A57E32a9cAC799a57cd0367EB1');
   assert.equal(net.prizeWalletAddress, '0x443d46F05622590890b89866817B10Db6d233a2E');
   assert.equal(net.dogeosClientId, '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ');
   assert.equal(net.entryFeeDoge, '1');
   assert.equal(net.rewardCapDoge, '2');
-  assert.equal(net.perPayoutMaxKoinu, 2e8);
+  assert.equal(net.perPayoutMaxKoinu, 10e8); // v4: top tier (5 DOGE entry) can pay up to 9.9 net
+  assert.equal(net.houseFeeBps, 100); assert.equal(net.maxTier, 2); assert.equal(net.geoMode, 'monitor');
   assert.equal(net.perAddressDailyKoinu, 1e8);
   assert.equal(net.globalDailyKoinu, 20e8);
   assert.equal(net.arcadeRunsPerAddressDaily, 10);
@@ -36,6 +37,15 @@ test('default NETWORK is testnet with current live Chikyu values', () => {
 
 test('unknown NETWORK is rejected; loadNetwork("testnet") ignores a bad env if passed explicitly', () => {
   assert.throws(() => n.loadNetwork('goerli'), /unknown NETWORK/);
+});
+
+test('mainnet refuses without enforced region blocking or with the testnet wallet as fee recipient', () => {
+  const base = { NETWORK: 'mainnet', DOGEOS_CHAIN_ID: '999999', DOGEOS_RPC_URL: 'https://rpc.example.invalid/', DOGEOS_EXPLORER: 'https://x.invalid', ARCADE_ADDRESS: '0x1111111111111111111111111111111111111111',
+    PRIZE_WALLET_ADDRESS: '0x2222222222222222222222222222222222222222', DOGEOS_CLIENT_ID: 'c', ENTRY_FEE_DOGE: '1', REWARD_CAP_DOGE: '2', PER_PAYOUT_MAX_DOGE: '2', PER_ADDRESS_DAILY_DOGE: '1',
+    GLOBAL_DAILY_DOGE: '20', ARCADE_RUNS_PER_ADDRESS_DAILY: '5', ARCADE_RUNS_GLOBAL_DAILY: '30', ARCADE_TIERS: '[{"name":"D","feeDoge":"1","mult":1}]', ARCADE_MAX_TIER: '0', ARCADE_ENTRIES_PER_ADDRESS_DAILY: '5' };
+  withEnv({ ...base, GEO_MODE: 'monitor', FEE_RECIPIENT: '0x3333333333333333333333333333333333333333' }, () => assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /geoMode=enforce/));
+  withEnv({ ...base, GEO_MODE: undefined, FEE_RECIPIENT: n.PROFILES.testnet.prizeWalletAddress }, () => assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /feeRecipient/));
+  assert.throws(() => withEnv({ HOUSE_FEE_BPS: '900' }, () => n.loadNetwork('testnet')), /HOUSE_FEE_BPS/);
 });
 
 test('mainnet profile is placeholders and is not ready', () => {
@@ -64,6 +74,10 @@ test('mainnet ready check requires a prize wallet path that is not the testnet h
     GLOBAL_DAILY_DOGE: '20',
     ARCADE_RUNS_PER_ADDRESS_DAILY: '5',
     ARCADE_RUNS_GLOBAL_DAILY: '30',
+    ARCADE_TIERS: JSON.stringify([{ name: 'Deputy', feeDoge: '1', mult: 1 }]),
+    ARCADE_MAX_TIER: '0',
+    FEE_RECIPIENT: '0x3333333333333333333333333333333333333333',
+    ARCADE_ENTRIES_PER_ADDRESS_DAILY: '5',
   };
   withEnv({ ...filled, DOGEOS_MAINNET_WALLET_FILE: undefined, PRIZE_WALLET_FILE: undefined }, () => {
     assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /PRIZE_WALLET_FILE|DOGEOS_MAINNET_WALLET_FILE/);
@@ -90,13 +104,16 @@ test('mainnet ready check requires a prize wallet path that is not the testnet h
 });
 
 test('testnet page export matches the values the live dApp already uses', () => {
-  const p = withEnv({ NETWORK: 'testnet', DOGEOS_RPC_URL: undefined, DOGEOS_CLIENT_ID: undefined, ARCADE_ADDRESS: undefined }, () => n.forPage());
+  const { tiers, houseFeeBps, termsVersion, ...p } = withEnv({ NETWORK: 'testnet', DOGEOS_RPC_URL: undefined, DOGEOS_CLIENT_ID: undefined, ARCADE_ADDRESS: undefined }, () => n.forPage());
+  assert.deepEqual(tiers.map(t => [t.name, t.feeDoge, t.mult, t.maxGrossDoge, t.maxNetDoge, t.offered]),
+    [['Deputy', '1', 1, 2, 1.98, true], ['Sheriff', '2', 2, 4, 3.96, true], ['Marshal', '5', 5, 10, 9.9, true]]);
+  assert.equal(houseFeeBps, 100); assert.equal(termsVersion, n.TERMS_VERSION);
   assert.deepEqual(p, {
     id: 'testnet', name: 'dogeos-chikyu-testnet', label: 'DogeOS Chikyu Testnet',
     chainId: 6281971, chainIdHex: '0x5fdaf3', chainName: 'DogeOS Chikyu Testnet',
     rpcUrl: 'https://rpc.testnet.dogeos.com/', explorer: 'https://blockscout.testnet.dogeos.com',
     altExplorer: 'https://dogeos-testnet.l2scan.co', faucet: 'https://faucet.testnet.dogeos.com',
-    arcadeAddress: '0x5F8660474854ac0113ca7eFa9f279f0F6c6904A4',
+    arcadeAddress: '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a',
     dogeosClientId: '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ',
     isTestnet: true,
   });

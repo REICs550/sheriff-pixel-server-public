@@ -11,4 +11,6 @@ if [ "$NETWORK" = mainnet ]; then node -e "require('./src/network').assertNetwor
 cp game/game.js $FREE/game.js && (cd $FREE && python3 build_single.py >/dev/null) && cp $FREE/sheriff_pixel_single.html $PAGES/index.html
 python3 game/build_single.py dapp-client.js sheriff_pixel_dapp_single.html >/dev/null
 python3 scripts/build-dapp-page.py "$(cat logs/tunnel-url.txt 2>/dev/null || echo https://localhost)" $PAGES/play-dapp.html
-ls -l $PAGES/index.html $PAGES/play-dapp.html
+# Terms of Use & Official Rules + privacy note (linked from the dApp start screen and footer)
+TERMS_STATS="${TERMS_STATS-Testnet history before tiers: 4 of 23 paid runs beat the boss (mostly our own test runs).}" node scripts/build-terms.js $PAGES/terms.html >/dev/null
+ls -l $PAGES/index.html $PAGES/play-dapp.html $PAGES/terms.html

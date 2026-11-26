@@ -27,19 +27,42 @@ Set these on the **mainnet** profile (env vars are the preferred way; do not com
 | RPC | `DOGEOS_RPC_URL` | `https://rpc.testnet.dogeos.com/` | **TBD** — production RPC |
 | Explorer | `DOGEOS_EXPLORER` | `https://blockscout.testnet.dogeos.com` | **TBD** |
 | Alt explorer | `DOGEOS_ALT_EXPLORER` | `https://dogeos-testnet.l2scan.co` | **TBD** |
-| SheriffArcade address | `ARCADE_ADDRESS` | `0x5F8660474854ac0113ca7eFa9f279f0F6c6904A4` | **TBD** — *new* mainnet deploy; never reuse the testnet contract |
+| SheriffArcade address | `ARCADE_ADDRESS` | `0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a` (v4: tiers + 1% fee; v3 `0x5F86…04A4` paused and drained) | **TBD** — *new* mainnet deploy; never reuse the testnet contract |
 | RewardPool address (if used) | `REWARD_POOL_ADDRESS` | `0x18518D55E095D2A57E32a9cAC799a57cd0367EB1` | **TBD** — only if that path is used |
 | Prize wallet address | `PRIZE_WALLET_ADDRESS` | `0x443d46F05622590890b89866817B10Db6d233a2E` | **TBD** — a **new** mainnet wallet |
 | Prize wallet key file | `DOGEOS_MAINNET_WALLET_FILE` or `PRIZE_WALLET_FILE` | `.secrets/dogeos-wallet.json` | **Required** — a different path, e.g. `.secrets/dogeos-mainnet-wallet.json` |
 | DogeOS client ID | `DOGEOS_CLIENT_ID` | current public testnet client id | **TBD** — production client id from console.dogeos.com |
 | Entry fee (DOGE) | `ENTRY_FEE_DOGE` | `1` | **TBD** |
-| Reward cap / per-payout max | `REWARD_CAP_DOGE`, `PER_PAYOUT_MAX_DOGE` | `2` | **TBD** |
+| Reward cap (x1 formula) | `REWARD_CAP_DOGE` | `2` | **TBD** |
+| Per-payout max (net, after tier x fee) | `PER_PAYOUT_MAX_DOGE` | `10` (top tier max net is 9.9; tiers above the cap are not offered) | **TBD** |
 | Daily cap per address | `PER_ADDRESS_DAILY_DOGE` | `1` | **TBD** |
 | Global daily cap | `GLOBAL_DAILY_DOGE` | `20` | **TBD** |
 | Arcade runs / address / day | `ARCADE_RUNS_PER_ADDRESS_DAILY` | `10` | **TBD** |
 | Arcade runs / day (global) | `ARCADE_RUNS_GLOBAL_DAILY` | `60` | **TBD** |
+| Entry tiers | `ARCADE_TIERS` (JSON array `[{name, feeDoge, mult, enemySpeed, aggro, drawWindow, fakeOut}]`) | Deputy 1 (x1), Sheriff 2 (x2, bandits 1.25x, draw window 88%), Marshal 5 (x5, bandits 1.5x, draw window 76%) | **TBD** — size so the pool covers several open top-tier runs (each reserves `cap x mult`) |
+| Highest tier offered (responsible-play cap) | `ARCADE_MAX_TIER` | `2` | **TBD** — start low (e.g. `0` or `1`) |
+| House fee on winnings | `HOUSE_FEE_BPS` | `100` (1%); contract ceiling 500 | `100` unless legal review says otherwise |
+| Fee recipient | `FEE_RECIPIENT` | hot wallet `0x443d…3a2E` | **TBD** — a separate mainnet fee wallet; the server refuses the testnet hot wallet |
+| Daily paid entries per wallet | `ARCADE_ENTRIES_PER_ADDRESS_DAILY` | `20` (0 = off) | **TBD** |
+| Region blocking mode | `GEO_MODE` (`off`/`monitor`/`enforce`) | `monitor` (report only) | **must be `enforce`** — the server refuses mainnet otherwise |
+| Location source | `GEO_LOOKUP` (`none`/`ipwho`), `GEO_COUNTRY_HEADERS` | `ipwho` (free ipwho.is lookup), no trusted headers | Prefer a CDN country/region header (e.g. Cloudflare `cf-ipcountry` + `cf-region-code`) set in `GEO_COUNTRY_HEADERS`; keep `ipwho` as fallback or use a paid geo-IP with an SLA |
+| Blocked lists | `GEO_BLOCKED_COUNTRIES`, `GEO_BLOCKED_REGIONS` (`US-WA`, …) | defaults in `src/geo.js` | **Attorney must approve** (see COMPLIANCE.md) |
+| Unknown location | `GEO_FAIL_CLOSED` | off in monitor, on in enforce | on |
+| Terms version | `TERMS_VERSION` in `src/network.js` | `2026-11-26` | bump on any material change to `terms.html` so players re-accept |
 
 Optional arcade formula (must match the deployed contract): `BASE_REWARD_DOGE`, `PER_ORB_DOGE`, `MAX_TIME_BONUS_DOGE`, `HIT_PENALTY_DOGE`.
+
+### v4 tiers and fee (what changed)
+
+- `enter(uint8 tier)` takes the tier; `msg.value` must equal that tier's fee exactly. Each run stores its tier, fee and **reserve** (`cap x mult`); a payout can never exceed its own reserve, so changing config or tiers with open runs is safe.
+- Winnings = formula x tier multiplier. House fee = `houseFeeBps` of winnings (1%). The player signs `acceptReward(..., net)`; the fee is booked to `feesAccrued` and `sweepFees()` (anyone may call) sends it to `feeRecipient`. `available()` excludes reserved runs and unswept fees, so the owner can't withdraw them.
+- Failed runs: entry fee stays in the pool; no house fee.
+- `refund(runId)` (resolver/owner) returns the entry of an OPEN run — use it for entries from blocked regions, cap hits, or server faults. Admin endpoint: `POST /admin/refund {runId}` (Bearer `ADMIN_TOKEN`).
+- Server: `GET /eligibility?player=` (pre-payment check: region, terms version, entry limit, tiers under the per-payout cap / daily budget / pool cover). `/session` re-checks region, requires `{termsVersion, ageConfirmed:true}`, verifies the paid amount matches the on-chain tier, and counts the entry. `/claim` enforces the per-payout cap on the net amount and records daily payouts and fees.
+- `scripts/arcade-contract.js` builds the constructor args from the **testnet** profile. A mainnet deploy must build `Config`, `Tier[]` and `feeTo` from the filled mainnet profile in its own reviewed script.
+- Deploy cost note: deploying the ~15 KB contract cost ~3.1 test DOGE on Chikyu (mostly rollup data fee); budget for it on mainnet.
+
+Compliance items (age gate, terms, region blocking, responsible play) are tracked in **[COMPLIANCE.md](COMPLIANCE.md)** — an attorney review is required before mainnet.
 
 ## 2. Prize wallet (do this first, off the testnet key)
 
@@ -52,7 +75,7 @@ Optional arcade formula (must match the deployed contract): `BASE_REWARD_DOGE`, 
 
 Do **not** run these until DogeOS mainnet is live, the chain id and RPC are confirmed, and the prize wallet is funded with a carefully limited amount.
 
-1. Legal/compliance review (section 4) must already have a written go-ahead.
+1. Legal/compliance review (section 4 and COMPLIANCE.md) must already have a written go-ahead from an attorney.
 2. Confirm `NETWORK=mainnet` plus every row in the table above, including the official chain id and RPC.
 3. Update the on-chain testnet guards in `contracts/SheriffArcade.sol` and `contracts/RewardPool.sol` (they currently require chain id `6281971`) so a mainnet deploy uses the official mainnet chain id. Review and test that change on a throwaway local chain first. **Do not** redeploy or overwrite the live testnet contracts.
 4. The repo's `--deploy` scripts deliberately refuse `NETWORK=mainnet`. A mainnet deploy should be a reviewed, one-shot command (or a dedicated script) that:

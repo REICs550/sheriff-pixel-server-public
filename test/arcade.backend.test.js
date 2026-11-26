@@ -4,7 +4,7 @@ const { compile, CONFIG, ARGS } = require('../scripts/arcade-contract'); const {
 const { createRewards } = require('../src/rewards'); const { createApp } = require('../src/server'); const d = require('../src/dogeos');
 const E = ethers.parseEther; let g, p, owner, alice, bob, K, srv, base, t, rewards;
 const post = (u, b) => fetch(base + u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async r => ({ s: r.status, j: await r.json() }));
-async function enter(w) { const rc = await (await K.connect(w).enter({ value: CONFIG.fee })).wait(); return K.interface.parseLog(rc.logs.find(l => l.address === K.target)).args.runId.toString(); }
+async function enter(w) { const rc = await (await K.connect(w).enter(0, { value: CONFIG.fee })).wait(); return K.interface.parseLog(rc.logs.find(l => l.address === K.target)).args.runId.toString(); }
 test.before(async () => {
   const keys = [4, 5, 6].map(i => '0x' + String(i).padStart(64, '0'));
   g = ganache.server({ chain: { chainId: 6281971 }, logging: { quiet: true }, wallet: { accounts: keys.map(k => ({ secretKey: k, balance: '0x' + E('1000').toString(16) })) } });
@@ -40,24 +40,24 @@ test('valid /claim posts result (no payout yet); player signature pays; anti-che
   assert.equal((await post('/claim', good(s.token, { address: bob.address }))).j.error, 'run_wrong_player');
   const before = await p.getBalance(alice.address);
   const c = await post('/claim', good(s.token));
-  assert.equal(c.j.ok, true, JSON.stringify(c.j)); assert.equal(c.j.status, 'awaiting_signature'); assert.equal(c.j.amountDoge, 1.3);
+  assert.equal(c.j.ok, true, JSON.stringify(c.j)); assert.equal(c.j.status, 'awaiting_signature'); assert.equal(c.j.amountDoge, 1.287); assert.equal(c.j.houseFeeDoge, 0.013);
   assert.deepEqual([c.j.breakdown.base, c.j.breakdown.orbBonus, c.j.breakdown.timeBonus, c.j.breakdown.damagePenalty], [0.5, 0.6, 0.4, 0.2]);
   assert.equal(c.j.timeSec, 180); assert.equal(await p.getBalance(alice.address), before); // nothing paid before signature
-  const pd = await fetch(base + '/pending/' + alice.address).then(r => r.json()); assert.equal(pd.status, 'awaiting_signature'); assert.equal(pd.reward, 1.3);
-  await assert.rejects(K.connect(alice).enter({ value: CONFIG.fee })); // blocked until signed
+  const pd = await fetch(base + '/pending/' + alice.address).then(r => r.json()); assert.equal(pd.status, 'awaiting_signature'); assert.equal(pd.reward, 1.287);
+  await assert.rejects(K.connect(alice).enter(0, { value: CONFIG.fee })); // blocked until signed
   assert.equal((await post('/claim', good(s.token))).j.error, 'token_used');
   assert.equal((await post('/session', { runId: id, player: alice.address })).j.error, 'run_settled');
-  const rc = await (await K.connect(alice).acceptReward(id, 20, 180, 1, E('1.3'))).wait(); assert.equal(rc.status, 1);
-  assert.equal(await p.getBalance(alice.address) - before + rc.fee, E('1.3'));
+  const rc = await (await K.connect(alice).acceptReward(id, 20, 180, 1, E('1.287'))).wait(); assert.equal(rc.status, 1);
+  assert.equal(await p.getBalance(alice.address) - before + rc.fee, E('1.287'));
   assert.equal((await fetch(base + '/pending/' + alice.address).then(r => r.json())).status, 'none');
 });
 test('/quote exposes the breakdown', async () => {
-  const q = await fetch(base + '/quote?orbs=30&timeSec=100&hits=0').then(r => r.json()); assert.equal(q.total, 2); assert.equal(q.timeBonus, 0.6);
+  const q = await fetch(base + '/quote?orbs=30&timeSec=100&hits=0').then(r => r.json()); assert.equal(q.total, 1.98); assert.equal(q.gross, 2); assert.equal(q.houseFee, 0.02); assert.equal(q.timeBonus, 0.6);
   assert.equal((await fetch(base + '/pending/nope').then(r => r.json())).error, 'bad_address');
 });
 test('second session for same run cannot claim twice', async () => {
   const id = await enter(bob); const s1 = (await post('/session', { runId: id, player: bob.address })).j, s2 = (await post('/session', { runId: id, player: bob.address })).j;
-  await warp(100); assert.equal((await post('/claim', good(s1.token, { balls: 10, hits: 0, timeMs: 95000 }))).j.amountDoge, 1.4);
+  await warp(100); assert.equal((await post('/claim', good(s1.token, { balls: 10, hits: 0, timeMs: 95000 }))).j.amountDoge, 1.386);
   assert.equal((await post('/claim', good(s2.token, { balls: 30, timeMs: 95000 }))).j.error, 'run_settled'); await acceptAll(bob, id);
 });
 test('no reward unless the boss is beaten; ball count validated', async () => {
@@ -65,7 +65,7 @@ test('no reward unless the boss is beaten; ball count validated', async () => {
   assert.equal((await post('/claim', good(s.token, { completed: undefined }))).j.error, 'boss_not_defeated');
   assert.equal((await post('/claim', good(s.token, { bossDefeated: false }))).j.error, 'boss_not_defeated');
   assert.equal((await post('/claim', good(s.token, { balls: 31 }))).j.error, 'implausible_balls');
-  const c = await post('/claim', good(s.token, { balls: 0, hits: 2, timeMs: 390000 })); assert.equal(c.j.amountDoge, 0.5); await acceptAll(alice, id);
+  const c = await post('/claim', good(s.token, { balls: 0, hits: 2, timeMs: 390000 })); assert.equal(c.j.amountDoge, 0.495); await acceptAll(alice, id);
 });
 test('player-signed forfeit: run closed on-chain, backend refuses to pay it', async () => {
   const id = await enter(bob); const s = (await post('/session', { runId: id, player: bob.address })).j;

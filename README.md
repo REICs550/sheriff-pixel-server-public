@@ -73,6 +73,14 @@ Select with `PAYOUT_BACKEND=dogeos` (default stays `l1` = Dogecoin L1 testnet).
   unsigned runs forfeit automatically after 30 min (`expire(runId)`, callable by anyone). No refunds.
 - Each entry reserves 2.0 so the pool always covers every open run. Old arcade 0x26e3…77E1 paused and drained into v2.
 
+## SheriffArcade v4: entry tiers + 1% fee on winnings + compliance (DogeOS Chikyu TESTNET, 0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a)
+- Tiers (src/network.js `tiers`): Deputy 1 test DOGE (x1, normal), Sheriff 2 (x2, bandits 1.25x, draw window 88%), Marshal 5 (x5, bandits 1.5x, draw window 76%). `enter(tier)` needs the exact fee.
+- Reward = formula (unchanged: 0.5 + 0.03/orb + time bonus - 0.2/hit, 0.5..2) x tier, minus a 1% house fee on winnings (booked on-chain, `sweepFees()` -> fee recipient = hot wallet on testnet). Failed runs: entry stays in the pool.
+- Page: 18+ and Terms gate before the first paid game (localStorage), tier picker, fee in the result card, footer links to terms.html (Terms, Official Rules, privacy, responsible play), "Set my daily limit".
+- Server: `GET /eligibility`, region check (`src/geo.js`, GEO_MODE monitor on testnet), daily entry limit, per-payout cap 10, `POST /admin/refund`. See MAINNET.md and COMPLIANCE.md.
+- Tests: test/tiers.fee.test.js; live: `node e2e/live-tiers.js` (spends test DOGE from the test player).
+- v3 0x5F86…04A4 paused and drained into v4 (scripts/arcade-v3-withdraw.js). Deploying v4 cost ~3.1 test DOGE.
+
 ## Builds, reward-server URL, deploy churn (Nov 2026)
 - `scripts/build-pages.sh` rebuilds both Pages files (index.html free game, play-dapp.html) from source into /workspace/sheriff-pixel-pages. `game/game.js` is the one game source (copied to /workspace/sheriffpixel-game for the free build).
 - Tunnel URL: `scripts/publish-api-url.sh` now commits rewards-api.json to the **rewards-api** branch (dedicated clone /workspace/sheriff-pixel-api), not to main, so a tunnel change no longer triggers a GitHub Pages build. play-dapp.html reads `window.REWARDS_API_SOURCES` = raw.githubusercontent.com/REICs550/sheriff-pixel/rewards-api/rewards-api.json (CORS *, cache-busted) + same-origin rewards-api.json (stale fallback); newest `updated` wins.

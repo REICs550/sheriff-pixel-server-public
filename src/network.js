@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const KOINU = 1e8;
+const TERMS_VERSION = '2026-11-26'; // bump when terms.html changes materially: players must re-accept
 const SECRETS = process.env.SECRETS_DIR || path.join(__dirname, '..', '.secrets');
 const TESTNET_WALLET_FILE = path.resolve(path.join(SECRETS, 'dogeos-wallet.json'));
 
@@ -23,7 +24,7 @@ const PROFILES = {
     explorer: 'https://blockscout.testnet.dogeos.com',
     altExplorer: 'https://dogeos-testnet.l2scan.co',
     faucet: 'https://faucet.testnet.dogeos.com',
-    arcadeAddress: '0x5F8660474854ac0113ca7eFa9f279f0F6c6904A4',
+    arcadeAddress: '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a', // v4 (tiers + 1% fee). v3 0x5F86…04A4 paused + drained
     rewardPoolAddress: '0x18518D55E095D2A57E32a9cAC799a57cd0367EB1',
     prizeWalletAddress: '0x443d46F05622590890b89866817B10Db6d233a2E',
     dogeosClientId: '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ',
@@ -39,7 +40,20 @@ const PROFILES = {
     runTtl: 1800,
     maxOrbs: 30,
     maxHits: 2,
-    perPayoutMaxDoge: '2',
+    // Entry tiers (v4 arcade). fee = entry in DOGE; mult = reward multiplier; difficulty = client game speed-up.
+    // Sized for a ~35 test DOGE pool: the top tier reserves 10 per open run (cap 2 x5).
+    tiers: [
+      { name: 'Deputy', feeDoge: '1', mult: 1, enemySpeed: 1, aggro: 1, drawWindow: 1, fakeOut: 0.65 },
+      { name: 'Sheriff', feeDoge: '2', mult: 2, enemySpeed: 1.25, aggro: 1.2, drawWindow: 0.88, fakeOut: 0.72 },
+      { name: 'Marshal', feeDoge: '5', mult: 5, enemySpeed: 1.5, aggro: 1.4, drawWindow: 0.76, fakeOut: 0.8 },
+    ],
+    maxTier: 2, // responsible-play cap: highest tier index offered (env ARCADE_MAX_TIER)
+    houseFeeBps: 100, // 1% fee on winnings (env HOUSE_FEE_BPS); contract ceiling 5%
+    feeRecipient: '0x443d46F05622590890b89866817B10Db6d233a2E', // testnet: the hot wallet (env FEE_RECIPIENT)
+    arcadeEntriesPerAddressDaily: 20, // responsible-play daily entry limit per wallet; 0 = off (env ARCADE_ENTRIES_PER_ADDRESS_DAILY)
+    geoMode: 'monitor', // off | monitor | enforce (env GEO_MODE). Testnet: report only (test DOGE has no value).
+    geoLookup: 'ipwho', // none | ipwho (env GEO_LOOKUP): free keyless HTTPS IP lookup, used only if no country header is present
+    perPayoutMaxDoge: '10', // raised from 2 for v4 tiers: top tier max net payout is 9.9
     perAddressDailyDoge: '1',
     globalDailyDoge: '20',
     arcadeRunsPerAddressDaily: 10,
@@ -72,6 +86,13 @@ const PROFILES = {
     runTtl: 1800,
     maxOrbs: 30,
     maxHits: 2,
+    tiers: null, // TBD: entry tiers sized to the mainnet pool (see MAINNET.md)
+    maxTier: null, // TBD
+    houseFeeBps: 100,
+    feeRecipient: null, // TBD: mainnet fee wallet (never the testnet hot wallet)
+    arcadeEntriesPerAddressDaily: null, // TBD
+    geoMode: 'enforce', // mainnet must enforce region blocking (legal review required)
+    geoLookup: 'ipwho',
     perPayoutMaxDoge: null, // TBD: hard cap on a single payout
     perAddressDailyDoge: null, // TBD
     globalDailyDoge: null, // TBD
@@ -85,6 +106,7 @@ const REQUIRED_MAINNET = [
   'chainId', 'rpcUrl', 'explorer', 'arcadeAddress', 'prizeWalletAddress',
   'dogeosClientId', 'entryFeeDoge', 'rewardCapDoge', 'perPayoutMaxDoge',
   'perAddressDailyDoge', 'globalDailyDoge', 'arcadeRunsPerAddressDaily', 'arcadeRunsGlobalDaily',
+  'tiers', 'maxTier', 'feeRecipient', 'arcadeEntriesPerAddressDaily',
 ];
 
 const isFilled = v => v !== null && v !== undefined && String(v).trim() !== '' && !/^(tbd|todo|placeholder)$/i.test(String(v).trim());
@@ -129,6 +151,15 @@ function applyEnv(p) {
   for (const [k, e] of Object.entries(dogeVars)) if (process.env[e]) out[k] = process.env[e];
   if (process.env.ARCADE_RUNS_PER_ADDRESS_DAILY) out.arcadeRunsPerAddressDaily = Number(process.env.ARCADE_RUNS_PER_ADDRESS_DAILY);
   if (process.env.ARCADE_RUNS_GLOBAL_DAILY) out.arcadeRunsGlobalDaily = Number(process.env.ARCADE_RUNS_GLOBAL_DAILY);
+  if (process.env.ARCADE_TIERS) out.tiers = JSON.parse(process.env.ARCADE_TIERS); // JSON array, same shape as the profile
+  if (process.env.ARCADE_MAX_TIER) out.maxTier = Number(process.env.ARCADE_MAX_TIER);
+  if (process.env.HOUSE_FEE_BPS) out.houseFeeBps = Number(process.env.HOUSE_FEE_BPS);
+  out.feeRecipient = env('FEE_RECIPIENT', out.feeRecipient);
+  if (process.env.ARCADE_ENTRIES_PER_ADDRESS_DAILY) out.arcadeEntriesPerAddressDaily = Number(process.env.ARCADE_ENTRIES_PER_ADDRESS_DAILY);
+  out.geoMode = env('GEO_MODE', out.geoMode); out.geoLookup = env('GEO_LOOKUP', out.geoLookup);
+  if (!['off', 'monitor', 'enforce'].includes(out.geoMode)) throw new Error('invalid GEO_MODE ' + out.geoMode);
+  if (out.houseFeeBps != null && !(Number.isInteger(out.houseFeeBps) && out.houseFeeBps >= 0 && out.houseFeeBps <= 500)) throw new Error('invalid HOUSE_FEE_BPS (0..500)');
+  if (Array.isArray(out.tiers)) out.tiers.forEach((t, i) => { if (!(Number(t.feeDoge) > 0) || !(Number(t.mult) >= 1)) throw new Error('invalid tier ' + i); });
   if (isFilled(out.chainId)) out.chainIdHex = '0x' + Number(out.chainId).toString(16);
   if (isFilled(out.explorer)) out.explorer = String(out.explorer).replace(/\/$/, '');
   if (isFilled(out.altExplorer)) out.altExplorer = String(out.altExplorer).replace(/\/$/, '');
@@ -170,6 +201,8 @@ function assertNetworkReady(net = loadNetwork(), opts = {}) {
   const requireWalletFile = opts.requireWalletFile !== false;
   if (net.id !== 'mainnet') return net;
   const missing = missingMainnetFields(net);
+  if (net.geoMode !== 'enforce') missing.push('geoMode=enforce');
+  if (isFilled(net.feeRecipient) && String(net.feeRecipient).toLowerCase() === String(PROFILES.testnet.prizeWalletAddress).toLowerCase()) missing.push('feeRecipient (must not be the testnet hot wallet)');
   if (missing.length) {
     throw new Error('refusing to start in mainnet mode: unset/TBD fields: ' + missing.join(', ') + ' (see MAINNET.md)');
   }
@@ -214,7 +247,21 @@ function forPage(net = loadNetwork()) {
     arcadeAddress: net.arcadeAddress,
     dogeosClientId: net.dogeosClientId,
     isTestnet: !!net.isTestnet,
+    tiers: publicTiers(net),
+    houseFeeBps: net.houseFeeBps,
+    termsVersion: TERMS_VERSION,
   };
+}
+
+/** Tiers the page may offer (index <= maxTier), with max payouts derived from the reward cap. */
+function publicTiers(net = loadNetwork()) {
+  if (!Array.isArray(net.tiers)) return [];
+  const cap = Number(net.rewardCapDoge || 0), bps = Number(net.houseFeeBps || 0), max = isFilled(net.maxTier) ? Number(net.maxTier) : net.tiers.length - 1;
+  return net.tiers.map((t, i) => {
+    const maxGross = +(cap * t.mult).toFixed(8);
+    return { index: i, name: t.name, feeDoge: String(t.feeDoge), mult: t.mult, maxGrossDoge: maxGross, maxNetDoge: +(maxGross * (1 - bps / 10000)).toFixed(8),
+      difficulty: { enemySpeed: t.enemySpeed || 1, aggro: t.aggro || 1, drawWindow: t.drawWindow || 1, fakeOut: t.fakeOut == null ? 0.65 : t.fakeOut }, offered: i <= max };
+  });
 }
 
 function rewardsOpts(net = loadNetwork()) {
@@ -224,6 +271,8 @@ function rewardsOpts(net = loadNetwork()) {
   if (isFilled(net.globalDailyKoinu)) o.globalDailyKoinu = net.globalDailyKoinu;
   if (isFilled(net.arcadeRunsPerAddressDaily)) o.arcadeRunsPerAddressDaily = net.arcadeRunsPerAddressDaily;
   if (isFilled(net.arcadeRunsGlobalDaily)) o.arcadeRunsGlobalDaily = net.arcadeRunsGlobalDaily;
+  if (isFilled(net.arcadeEntriesPerAddressDaily)) o.arcadeEntriesPerAddressDaily = net.arcadeEntriesPerAddressDaily;
+  if (Array.isArray(net.tiers)) o.tiers = publicTiers(net);
   return o;
 }
 
@@ -236,5 +285,5 @@ function stateFileName(backend, net = loadNetwork()) {
 module.exports = {
   PROFILES, TESTNET_WALLET_FILE, REQUIRED_MAINNET, KOINU,
   loadNetwork, applyEnv, walletPath, assertNetworkReady, missingMainnetFields,
-  forPage, rewardsOpts, stateFileName, isFilled, dogeToKoinu,
+  forPage, rewardsOpts, stateFileName, isFilled, dogeToKoinu, publicTiers, TERMS_VERSION,
 };
