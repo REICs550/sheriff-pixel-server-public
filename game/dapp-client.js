@@ -149,13 +149,12 @@
   function errText(e) {
     if (isUserCancel(e)) return 'Transaction rejected in wallet — no DOGE was spent.';
     const m = (e && (e.data?.message || e.message)) || String(e);
-    if (/pool low/.test(m)) return 'Reward pool is low right now — try a lower tier or later (no DOGE spent).';
-    if (/^elig:/.test(m)) return esc(REASON[m.slice(5)] || m.slice(5)) + ' (no DOGE spent)';
+    const pe = window.SheriffTierUi && window.SheriffTierUi.payError(m, FAUCET); if (pe) return pe.text;
+    if (/^elig:/.test(m)) return esc((REASON[m.slice(5)] || m.slice(5))) + ' (no DOGE spent)';
     if (/self limit/.test(m)) return 'You reached the daily limit you set for yourself (no DOGE spent).';
     if (/wrong fee|bad tier|tier disabled/.test(m)) return 'That tier isn\'t available right now — pick another (no DOGE spent).';
     if (/pending run/.test(m)) return 'You have an unsigned result from your last run — sign it first (accept the reward or the forfeit). No DOGE spent.';
     if (/paused/.test(m)) return 'Arcade is paused by the owner.';
-    if (/insufficient funds/i.test(m)) return `Not enough test DOGE for fee + gas. <a href="${FAUCET}" target="_blank" rel="noopener">Faucet</a>`;
     return esc(m.slice(0, 160));
   }
   async function ensureChain() {
@@ -195,8 +194,30 @@
   }
   async function runFee(runId) { const h = await call(SEL.runs + BigInt(runId).toString(16).padStart(64, '0')); return BigInt('0x' + word(h, 7)); }
   async function loadElig() { // server pre-check before paying: region, entry limit, tiers under caps + pool cover
-    try { await apiReady; const j = await fetch(`${API}/eligibility?player=${account || ''}`, { headers: { 'X-Pinggy-No-Screen': '1' } }).then(x => x.json()); if (j && j.ok) { elig = j; elig.at = Date.now(); } } catch {}
-    return elig;
+    if (eligInflight) return eligInflight;
+    eligInflight = (async () => {
+      try {
+        await apiReady;
+        const x = await fetch(`${API}/eligibility?player=${account || ''}`, { headers: { 'X-Pinggy-No-Screen': '1' } });
+        const j = await x.json();
+        if (j && j.ok) { elig = j; elig.at = Date.now(); elig.offline = false; elig.loading = false; return elig; }
+        elig = { ok: false, offline: true, at: Date.now(), error: (j && (j.error || j.reason)) || 'bad_response' };
+      } catch { elig = { ok: false, offline: true, at: Date.now() }; }
+      return elig;
+    })();
+    try { return await eligInflight; } finally { eligInflight = null; }
+  }
+  let eligTimer = null, eligInflight = null;
+  function armEligTimer() { // re-check every 60s so a paused/offline picker comes back on its own when the pool or tunnel recovers
+    if (eligTimer) return;
+    eligTimer = setInterval(() => { if (!account || run || reward || failed || gate || busy) return; refreshElig(); }, 60000);
+  }
+  async function refreshElig(quiet) {
+    if (!quiet) say('Checking the prize pool…');
+    apiReady = refreshApi(); if (elig) elig.at = 0;
+    await loadElig();
+    if (!run && !reward && !failed && !gate) render();
+    if (!quiet && elig && !elig.offline && !elig.loading) say(elig.eligible === false && !((elig.tiers || []).some(t => t.allowed)) ? '' : 'Prize pool updated.');
   }
   const REASON = { unreachable: 'Reward server unreachable — can\'t check eligibility right now. Try again in a minute.', region_blocked: 'Paid play isn\'t available in your region.', daily_entry_limit: 'Daily entry limit reached for this wallet — come back tomorrow.', address_daily_cap: 'Daily run limit reached for this wallet.',
     global_budget_exhausted: 'Today\'s prize budget is used up — come back tomorrow.', no_tier_available: 'No tier is available right now (prize pool or daily budget).', paused: 'Arcade is paused by the owner.',
@@ -208,17 +229,33 @@
 <label><input type="checkbox" id="dwregion"${gateChk.dwregion ? ' checked' : ''}> Paid play is legal where I am, and I'm not in a blocked region.</label>
 <small>Saved on this device (version ${esc(TERMS_V)}). Testnet: test DOGE has no value.</small></div><button id="dwgateok">Continue</button> <button id="dwgateno">Cancel</button>`;
   }
+  const FREE_HREF = 'https://reics550.github.io/sheriff-pixel/';
+  function statusCard(st) {
+    return `<div id="dwpaused" style="margin:8px 0;padding:8px 6px"><b style="color:#ffe29a">${esc(st.title)}</b><br>${esc(st.body)}` +
+      (st.notes && st.notes.length ? `<br><small>${esc(st.notes.join(' · '))}</small>` : '') +
+      `<br><a id="dwfree" href="${esc(st.freeHref || FREE_HREF)}" target="_blank" rel="noopener">Play the free game</a>` +
+      (st.refresh ? ` · <button id="dweligrefresh" ${busy ? 'disabled' : ''}>Refresh</button>` : '') + `</div>`;
+  }
   function tierCard(bal) {
-    const allowedOf = t => { const e = elig && elig.tiers && elig.tiers.find(x => x.index === t.index); return e ? { ok: e.allowed, why: e.reason } : { ok: true }; };
-    if (!allowedOf(tierByIndex(tierIdx)).ok) { const f = TIERS.find(t => allowedOf(t).ok); if (f) tierIdx = f.index; }
-    const sel = tierByIndex(tierIdx), selfLim = ls.get(SELF_KEY), blocked = elig && elig.eligible === false ? (REASON[elig.reason] || elig.reason) : null;
-    const selfBlocked = selfLim && selfCount() >= selfLim ? `Your own daily limit (${selfLim} paid games) is reached.` : null;
+    const Tui = window.SheriffTierUi;
+    const selfLim = ls.get(SELF_KEY), selfBlocked = selfLim && selfCount() >= selfLim ? `Your own daily limit (${selfLim} paid games) is reached.` : null;
+    const st = Tui ? Tui.pickerState({ elig, selected: tierByIndex(tierIdx), balanceDoge: Number(fmt(bal)), faucet: FAUCET, freeHref: FREE_HREF }) : null;
+    if (!st || st.kind === 'loading' || st.kind === 'offline' || st.kind === 'paused') return statusCard(st || { title: 'Checking the prize pool…', body: 'Hang on — seeing which tiers are open.', refresh: true, freeHref: FREE_HREF });
+    if (st.selected && st.selected.index !== tierIdx) tierIdx = st.selected.index;
+    const sel = st.selected || tierByIndex(tierIdx);
+    const why = t => { const h = (st.hidden || []).find(x => x.index === t.index); return h ? (Tui.whyTier(h) || h.reason) : ''; };
     const geo = elig && elig.region && elig.region.blocked && !elig.region.enforced ? `<br><small style="color:#ff9e9e">Note: your region is on the blocked list — paid play there will be refused on mainnet.</small>` : '';
-    return `<div style="margin:4px 0"><small>Choose your entry tier:</small><br>` + TIERS.map(t => { const a = allowedOf(t);
-      return `<button class="tier${t.index === sel.index ? ' sel' : ''}" id="dwtier${t.index}" data-t="${t.index}" ${a.ok ? '' : 'disabled title="' + esc(REASON[a.why] || a.why || '') + '"'}><b>${esc(t.name)}</b> · ${esc(t.feeDoge)} DOGE<br>×${t.mult} · win up to ${t.maxNetDoge}<br><span style="color:#a8d4ff">${esc(DIFF_LABEL[Math.min(t.index, 2)])}</span>${a.ok ? '' : '<br><span style="color:#ff9e9e">' + esc(REASON[a.why] || a.why || '') + '</span>'}</button>`; }).join('') + `</div>
-<small>Win at ${esc(sel.name)}: ${+(0.5 * sel.mult).toFixed(4)}–${+(2 * sel.mult).toFixed(4)} before the ${FEE_PCT} fee (max ${sel.maxNetDoge} after). Lose: you lose the ${esc(sel.feeDoge)} DOGE entry.</small>${geo}<br>`
-      + (blocked || selfBlocked ? `<div style="color:#ff9e9e">${esc(blocked || selfBlocked)}</div>` : `<button id="dwpay" ${busy ? 'disabled' : ''}>Pay ${esc(sel.feeDoge)} test DOGE — ${esc(sel.name)} tier</button>`)
-      + (bal < weiOf(sel.feeDoge) ? `<br><small>Balance too low — <a href="${FAUCET}" target="_blank" rel="noopener">faucet</a></small>` : '')
+    const note = (st.notes && st.notes.length) ? `<div id="dwhidden" style="margin:4px 0;color:#ffe29a"><small>${esc(st.notes.join(' · '))}</small></div>` : '';
+    const pay = st.pay && !selfBlocked
+      ? `<button id="dwpay" ${busy ? 'disabled' : ''}>Pay ${esc(sel.feeDoge)} test DOGE — ${esc(sel.name)} tier</button>`
+      : (selfBlocked ? `<div style="color:#ff9e9e">${esc(selfBlocked)}</div>` : st.kind === 'blocked' ? `<div style="color:#ff9e9e">${esc(st.blocked)}</div>` : '');
+    const low = st.lowMsg ? `<div id="dwlow" style="color:#ff9e9e;margin:4px 0">${esc(st.lowMsg)} <a href="${FAUCET}" target="_blank" rel="noopener">Faucet</a></div>` : '';
+    return `<div style="margin:4px 0"><small>Choose your entry tier:</small><br>` + TIERS.map(t => {
+      const a = !(st.hidden || []).some(x => x.index === t.index);
+      return `<button class="tier${sel && t.index === sel.index ? ' sel' : ''}" id="dwtier${t.index}" data-t="${t.index}" ${a ? '' : 'disabled title="' + esc(why(t)) + '"'}><b>${esc(t.name)}</b> · ${esc(t.feeDoge)} DOGE<br>×${t.mult} · win up to ${t.maxNetDoge}<br><span style="color:#a8d4ff">${esc(DIFF_LABEL[Math.min(t.index, 2)])}</span>${a ? '' : '<br><span style="color:#ff9e9e">' + esc(why(t)) + '</span>'}</button>`;
+    }).join('') + `</div>
+<small>Win at ${esc(sel.name)}: ${+(0.5 * sel.mult).toFixed(4)}–${+(2 * sel.mult).toFixed(4)} before the ${FEE_PCT} fee (max ${sel.maxNetDoge} after). Lose: you lose the ${esc(sel.feeDoge)} DOGE entry.</small>${geo}${note}<br>`
+      + pay + low
       + (elig && elig.entryLimit ? `<br><small>Entries today: ${elig.entriesToday}/${elig.entryLimit}${selfLim ? ` · your limit ${selfCount()}/${selfLim}` : ''}</small>` : selfLim ? `<br><small>Your limit today: ${selfCount()}/${selfLim}</small>` : '');
   }
   async function render(extra) {
@@ -243,7 +280,7 @@
     if (failed) { btns.innerHTML = `<div style="color:#ff9e9e;margin:6px 0"><b>Run #${esc(failed.runId)} ${failed.reason === 'quit' ? 'abandoned' : failed.reason === 'unfinished' ? 'is still unsigned' : 'failed'}.</b><br>Your entry fee${failed.feeWei != null ? ' of ' + fmt(failed.feeWei) + ' test DOGE' : ''} is <b>forfeited to the reward pool</b> — it will not be refunded.<br><small>Sign the transaction below to confirm this on-chain (costs a little gas). You can't start a new game until you sign (or until it auto-expires 30 min after entry).</small></div><button id="dwforfeit" ${busy ? 'disabled' : ''}>Sign forfeit (run #${esc(failed.runId)})</button>`; return; }
     if (run) btns.innerHTML = `<small>Run #${esc(run.runId)} paid (${esc(tierByIndex(run.tier || 0).name)} ×${tierByIndex(run.tier || 0).mult}) — beat the boss to win!</small><br><button id="dwquit">Quit run (forfeit fee)</button>`;
     else if (gate) btns.innerHTML = gateCard();
-    else { if (!elig || Date.now() - elig.at > 60000) loadElig().then(e => { if (e && !run && !reward && !failed) render(); }); btns.innerHTML = tierCard(bal); }
+    else { armEligTimer(); if (!elig) elig = { loading: true, at: 0 }; if (elig.loading && !(elig.at) || Date.now() - (elig.at || 0) > 60000) loadElig().then(() => { if (!run && !reward && !failed && !gate) render(); }); btns.innerHTML = tierCard(bal); }
   }
   const hooked = new WeakSet();
   async function useProvider(p, name) { return connect(p, name); }
@@ -285,7 +322,7 @@
       if (!(await ensureChain())) throw new Error('Wrong network');
       if (!termsOk()) { gate = true; busy = false; render(); return; }
       const tier = tierByIndex(tierIdx), selfLim = ls.get(SELF_KEY); if (selfLim && selfCount() >= selfLim) throw new Error('self limit');
-      if (elig) elig.at = 0; const e = await loadElig(); if (!e || Date.now() - e.at > 15000) throw new Error('elig:unreachable'); // never take an entry we couldn't pre-check
+      if (elig) elig.at = 0; const e = await loadElig(); if (!e || e.offline || e.loading || Date.now() - e.at > 15000) throw new Error('elig:unreachable'); // never take an entry we couldn't pre-check
       if (e.eligible === false) throw new Error('elig:' + e.reason);
       const et = e && e.tiers && e.tiers.find(x => x.index === tier.index); if (et && !et.allowed) throw new Error('elig:' + et.reason);
       const ti = await call(SEL.tierInfo + tier.index.toString(16).padStart(64, '0'));
@@ -359,6 +396,7 @@
       ls.set(TERMS_KEY, { v: TERMS_V, age18: true, at: new Date().toISOString() }); gate = false; say('Thanks — terms accepted. Pick a tier and pay to play.'); render(); }
     else if (id === 'dwgateno') { gate = false; say(''); render(); }
     else if (id === 'dwlimit') { const cur = ls.get(SELF_KEY); const v = prompt('Responsible play: max paid games per day on this device (empty = no limit)', cur || ''); if (v !== null) { const n = parseInt(v, 10); ls.set(SELF_KEY, n > 0 ? n : null); say(n > 0 ? `Daily limit set: ${n} paid game(s).` : 'Daily limit removed.'); render(); } }
+    else if (id === 'dweligrefresh') refreshElig();
     else if (id === 'dwpay') pay(); else if (id === 'dwforfeit') signForfeit(); else if (id === 'dwaccept') signAccept(); else if (id === 'dwretry') retryClaim();
     else if (id === 'dwquit') { if (confirm('Quit this run? Your entry fee is forfeited to the pool — no refund.')) fail('quit'); } else if (id === 'dwmm') location.href = 'https://metamask.app.link/dapp/' + location.host + location.pathname;
   });
@@ -396,6 +434,7 @@
     api: API, dapp: true,
     get difficulty() { if (!run) return null; const t = tierByIndex(run.tier || 0); return Object.assign({}, t.difficulty || {}, { name: t.name, mult: t.mult }); },
     get tier() { return tierIdx; }, set tier(i) { tierIdx = +i; render(); }, termsOk,
+    get elig() { return elig; }, refreshElig,
     onStart() {
       if (failed || reward || pendingClaim) { ui.className = ''; say('Sign your last result first — no new game until it is signed.', true); render(); return false; }
       if (!run) { ui.className = ''; say(account ? 'Pay the entry fee to start a rewarded run.' : 'Connect your wallet to play for test DOGE.'); return false; }

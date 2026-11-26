@@ -11,5 +11,7 @@ for f in sorted(os.listdir(A)):
     mime={'.wav':'audio/wav','.jpg':'image/jpeg','.png':'image/png'}[ext]
     data[n]='data:%s;base64,'%mime+base64.b64encode(open(os.path.join(A,f),'rb').read()).decode()
 html=open(os.path.join(d,'index.html')).read();js=open(os.path.join(d,client)).read()+'\n'+open(os.path.join(d,'game.js')).read()
+if os.path.basename(client)=='dapp-client.js':  # shared picker-state helpers (unit-tested in test/tier-ui.test.js)
+    js=open(os.path.join(d,'tier-ui.js')).read()+'\n'+js
 html=html.replace('<script src="rewards-client.js"></script>\n','').replace('<!--ASSETS--><script src="game.js"></script>','<script>window.ASSET_DATA='+json.dumps(data)+';</script>\n<script>\n'+js+'\n</script>')
 open(os.path.join(d,out),'w').write(html);print(out,len(html))

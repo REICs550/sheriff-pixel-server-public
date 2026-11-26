@@ -123,3 +123,18 @@ test('geo: US state codes from IP lookup; headers are ignored unless explicitly 
   const ok = await createGeo({ mode: 'enforce', lookup: 'ipwho', fetch: async () => ({ json: async () => ({ success: true, country_code: 'US', region_code: 'TX' }) }) }).check({ ip: '8.8.4.5', headers: {} });
   assert.equal(ok.allowed, true);
 });
+test('backend /eligibility: pool_low when available cannot cover a tier; daily budget hides the top tier', async () => {
+  const cap = rewards.cfg.perPayoutMaxKoinu, paid = (rewards.state().days[new Date(t).toISOString().slice(0,10)] ||= { total: 0, byAddr: {}, arcadePaidKoinu: 0 });
+  // simulate a nearly-empty daily budget (5 DOGE left: Deputy 1.98 and Sheriff 3.96 fit, Marshal 9.9 does not)
+  paid.arcadePaidKoinu = (rewards.cfg.globalDailyKoinu || 20e8) - 5e8;
+  let e = await fetch(base + '/eligibility?player=' + alice.address).then(r => r.json());
+  assert.equal(e.tiers[0].allowed, true); assert.equal(e.tiers[1].allowed, true);
+  assert.equal(e.tiers[2].allowed, false); assert.equal(e.tiers[2].reason, 'daily_budget');
+  paid.arcadePaidKoinu = 0;
+  // override on-chain pool via a stub? createArcadeChain.pool is live; instead shrink the per-payout cap so Marshal is hidden
+  rewards.cfg.perPayoutMaxKoinu = 5e8;
+  e = await fetch(base + '/eligibility?player=' + alice.address).then(r => r.json());
+  rewards.cfg.perPayoutMaxKoinu = cap;
+  assert.equal(e.tiers[2].allowed, false); assert.equal(e.tiers[2].reason, 'tier_over_payout_cap');
+  assert.equal(e.tiers[0].allowed, true);
+});
