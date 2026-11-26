@@ -50,8 +50,9 @@ const check = (name, ok, info = '') => { results.push([name, ok]); log((ok ? 'PA
     const fees0 = await K.feesAccrued(), bal0 = await prov.getBalance(w.address);
     await p.click('#dwaccept'); await p.waitForFunction(() => window.SheriffRewards.lastAccept, null, { timeout: 150000 });
     const acc = await p.evaluate(() => window.SheriffRewards.lastAccept); const rc = await prov.getTransactionReceipt(acc.txid);
-    const got = await prov.getBalance(w.address) - bal0 + rc.gasUsed * rc.gasPrice;
-    check('payout = net, fee booked on-chain', got === BigInt(c.rewardWei) && (await K.feesAccrued()) - fees0 === BigInt(c.houseFeeWei), `paid ${ethers.formatEther(got)} fee +${ethers.formatEther((await K.feesAccrued()) - fees0)}`);
+    // (wallet balance delta also includes the rollup L1 data fee, so check the contract's RunCompleted event instead)
+    const ev = rc.logs.map(l => { try { return K.interface.parseLog(l); } catch { return null; } }).find(e => e && e.name === 'RunCompleted');
+    check('payout = net, fee booked on-chain', ev && ev.args.reward === BigInt(c.rewardWei) && ev.args.houseFee === BigInt(c.houseFeeWei) && (await K.feesAccrued()) - fees0 === BigInt(c.houseFeeWei), `paid ${ev && ethers.formatEther(ev.args.reward)} fee +${ethers.formatEther((await K.feesAccrued()) - fees0)}`);
     // --- Deputy run that fails: entry stays in the pool, no house fee ---
     await p.waitForSelector('#dwtier0'); await p.click('#dwtier0'); await p.click('#dwpay'); await p.waitForFunction(() => window.SheriffRewards.session, null, { timeout: 150000 });
     const run2 = await p.evaluate(() => window.SheriffRewards.run); check('Deputy run tier 0 + normal difficulty', Number((await K.runs(run2.runId)).tier) === 0 && (await p.evaluate(() => window.__game.diff.enemySpeed)) === 1);
