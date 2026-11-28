@@ -8,3 +8,4 @@ logs/
 e2e/live-end.png
 e2e/live-dapp-end.png
 __pycache__/
+v5/build-artifacts/

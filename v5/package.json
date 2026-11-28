@@ -1,0 +1,7 @@
+{
+  "name": "sheriff-arcade-v5",
+  "private": true,
+  "description": "SheriffArcade v5 (LOCAL ONLY, not deployed). Tests run on in-process ganache.",
+  "scripts": { "test": "node --test test/*.test.js", "gas": "node scripts/gas-compare.js", "compile:osaka": "node scripts/compile.js --osaka" },
+  "dependencies": { "solc-osaka": "npm:solc@0.8.39" }
+}
