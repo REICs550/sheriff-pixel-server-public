@@ -1,11 +1,11 @@
 // LIVE production check on DogeOS Chikyu TESTNET (test DOGE only), one Deputy (1 test DOGE) run.
 //   default (published page, no debug hooks): proves the shipped build has no window.__game, shows the honest win range, takes a
 //     Deputy entry, starts the game through window.SheriffGame, then Quit -> forfeit signed on-chain.
-//   WIN=1 PAGE_URL=http://localhost:8790/play-dapp.html (local debug build against the LIVE contract + server): Deputy entry,
+//   WIN=1 PAGE_FILE=/workspace/sheriff-debug-build/play-dapp.html (local debug build, served at the live URL so CORS matches, against the LIVE contract + server): Deputy entry,
 //     cheat-finish after the minimum time, server resolve (/claim), accept -> RunCompleted payout matches the published formula.
 // Injected EIP-1193 provider backed by .secrets/dogeos-recipient.json (key stays in Node, never printed).
 const { chromium } = require('playwright'); const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers');
-const URL = process.env.PAGE_URL || 'https://reics550.github.io/sheriff-pixel/play-dapp.html', WIN = process.env.WIN === '1';
+const URL = process.env.PAGE_URL || 'https://reics550.github.io/sheriff-pixel/play-dapp.html', WIN = process.env.WIN === '1', PAGE_FILE = process.env.PAGE_FILE;
 const prov = new ethers.JsonRpcProvider('https://rpc.testnet.dogeos.com/');
 const w = new ethers.Wallet(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.secrets', 'dogeos-recipient.json'))).privateKey, prov);
 const log = m => console.log(new Date().toISOString().slice(11, 19), m); const results = [];
@@ -24,6 +24,7 @@ const check = (name, ok, info = '') => { results.push([name, ok]); log((ok ? 'PA
       default: return prov.send(method, params || []);
     }
   });
+  if (PAGE_FILE) await p.route(u => u.href.split('?')[0] === URL, r => r.fulfill({ status: 200, contentType: 'text/html', body: fs.readFileSync(PAGE_FILE, 'utf8') }));
   await p.addInitScript(() => { const L = {}; window.ethereum = { isMetaMask: true, on: (e, f) => (L[e] ||= []).push(f), removeListener() {},
     request: async ({ method, params }) => { const r = await window.__ethReq(method, params || []); if (r && r.__err) { const e = new Error(r.__err.message); e.code = r.__err.code; throw e; } return r; } }; });
   try {
