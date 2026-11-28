@@ -189,7 +189,11 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
   const EXPLORER = NET.explorer || 'https://blockscout.testnet.dogeos.com', FAUCET = NET.faucet || 'https://faucet.testnet.dogeos.com';
   const CHAIN = { chainId: NET.chainIdHex || '0x5fdaf3', chainName: NET.chainName || NET.label || 'DogeOS Chikyu Testnet', nativeCurrency: { name: 'Doge', symbol: 'DOGE', decimals: 18 }, rpcUrls: [NET.rpcUrl || 'https://rpc.testnet.dogeos.com/'], blockExplorerUrls: [EXPLORER] };
   const SEL = { enter: '0x4aa16737', tierInfo: '0x35766f4b', houseFeeBps: '0xee59d240', entryFee: '0x072ea61c', paused: '0x5c975abb', available: '0x48a0d754', maxReward: '0x66a78e6c', forfeit: '0x6f44d369', accept: '0x6ab5f778', pendingOf: '0xf44136a1', runs: '0xae66f57c' };
-  const RUN_STARTED = '0x9575c376a7d36778cbc1f385524f5033a2517676c0b71176344746d1d8dd2e49'; // RunStarted(uint256,address,uint256,uint8)
+  // v5 (split roles, server-signed entry vouchers, daily payout ceiling, settle/refund paths). v4 pages keep the old calls.
+  const V5 = Number((window.SHERIFF_NETWORK || {}).arcadeVersion) === 5;
+  Object.assign(SEL, { enter5: '0xc21c293b', getRun: '0x236d50b2', refundUnresolved: '0x938ce949', withdrawOwed: '0x39a72c5c', owed: '0xdf18e047' });
+  const RUN_STARTED = V5 ? '0x7a0fb297ac291aa67ccffd443d7a0abdd665f75c045698ca954f268b8afbffac' // RunStarted(uint256,address,uint256,uint8,uint16,bytes8)
+    : '0x9575c376a7d36778cbc1f385524f5033a2517676c0b71176344746d1d8dd2e49'; // v4 RunStarted(uint256,address,uint256,uint8)
   // --- v4 tiers, 1% house fee, terms/age gate, responsible-play limits ---
   const NET0 = window.SHERIFF_NETWORK || {};
   const TIERS = (NET0.tiers && NET0.tiers.length ? NET0.tiers : [{ index: 0, name: 'Deputy', feeDoge: '1', mult: 1, maxGrossDoge: 2, maxNetDoge: 1.98, offered: true, difficulty: {} }]).filter(t => t.offered !== false);
@@ -210,6 +214,7 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
       + `<b>${feePct()} fee on winnings</b> (taken only from a win; nothing extra on a loss). <b>What a win pays after the fee:</b> ${ranges} ${COIN}.<br>`
       + `<b>A low-scoring win can pay back less than your entry</b> (e.g. few orbs, slow time, hits taken).<br>`
       + `<b>Boss duel timing is fixed</b>: the DRAW signal follows the same published sequence for every player and every run — no random luck decides a duel.`
+      + (V5 && NET0.formula && NET0.formula.settleDelay ? `<br><b>Your win is protected:</b> if you don't sign it, anyone can pay it to your wallet after ${Math.round(NET0.formula.settleDelay / 3600)} h; if the operator never resolves your run, you can take your entry back after ${Math.round(NET0.formula.refundGrace / 86400)} days. Prize payouts are capped at ${esc(NET0.formula.dailyCapDoge)} ${COIN} per day on-chain.` : '')
       + `<br><small id="dwformsrc">${F.source === 'chain' ? '✔ numbers read from the contract' : 'numbers from the game config (checking the contract…)'}</small>`;
   }
   async function verifyFormulaOnChain() { // public RPC read of cfg(); no wallet needed
@@ -360,16 +365,24 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
   }
   async function balance() { return account ? BigInt(await rpc('eth_getBalance', [account, 'latest'])) : 0n; }
   const word = (h, i) => h.slice(2 + i * 64, 2 + (i + 1) * 64);
+  const runCall = id => call((V5 ? SEL.getRun : SEL.runs) + BigInt(id).toString(16).padStart(64, '0'));
   async function chainPending() { // pendingOf(account) -> {runId, status, rewardWei, orbs, timeSec, hits, expired}
     const h = await call(SEL.pendingOf + account.slice(2).toLowerCase().padStart(64, '0'));
+    if (V5) { // v5 pendingOf: (runId, status, reward, tier, stale, settleable, refundable); details from getRun(runId)
+      const W = i => BigInt('0x' + word(h, i)); const runId = W(0).toString(); const pd = { runId, status: Number(W(1)), rewardWei: W(2), tier: Number(W(3)), expired: W(4) !== 0n, settleable: W(5) !== 0n, refundable: W(6) !== 0n, orbs: 0, timeSec: 0, hits: 0, houseFeeWei: 0n };
+      if (pd.status === 2) { const r = await runCall(runId); const R = i => BigInt('0x' + word(r, i)); Object.assign(pd, { orbs: Number(R(3)), hits: Number(R(4)), timeSec: Number(R(8)), houseFeeWei: R(12) }); }
+      try { pd.owedWei = BigInt(await call(SEL.owed + account.slice(2).toLowerCase().padStart(64, '0'))); } catch { pd.owedWei = 0n; }
+      owedWei = pd.owedWei; return pd; }
     return { runId: BigInt('0x' + word(h, 0)).toString(), status: Number(BigInt('0x' + word(h, 1))), rewardWei: BigInt('0x' + word(h, 2)),
       orbs: Number(BigInt('0x' + word(h, 3))), timeSec: Number(BigInt('0x' + word(h, 4))), hits: Number(BigInt('0x' + word(h, 5))), expired: BigInt('0x' + word(h, 6)) !== 0n, tier: Number(BigInt('0x' + (word(h, 7) || '0'))), houseFeeWei: BigInt('0x' + (word(h, 8) || '0')) };
   }
+  let owedWei = 0n;
   async function syncPending() { // enforce the one-unsigned-run rule on the page from on-chain state
     if (!account || run) return; let pd; try { pd = await chainPending(); } catch { return; }
     if (pd.status === 2 && !(reward && reward.runId === pd.runId)) { reward = { runId: pd.runId, orbs: pd.orbs, timeSec: pd.timeSec, hits: pd.hits, rewardWei: pd.rewardWei, houseFeeWei: pd.houseFeeWei, tier: pd.tier, breakdown: null }; const rr = reward;
       fetch(`${API}/quote?orbs=${pd.orbs}&timeSec=${pd.timeSec}&hits=${pd.hits}&tier=${pd.tier}`, { headers: { 'X-Pinggy-No-Screen': '1' } }).then(x => x.json()).then(b => { if (b.ok && reward === rr) { rr.breakdown = b; render(); } }).catch(() => {}); }
     else if (pd.status === 1 && !pd.expired && !failed && !pendingClaim && (() => { try { const j = JSON.parse(localStorage.getItem(PCK) || 'null'); if (j && j.runId === pd.runId && String(j.account).toLowerCase() === account.toLowerCase()) { pendingClaim = { run: { runId: j.runId, started: true }, stats: j.stats, session: j.session }; return true; } } catch {} return false; })()) {}
+    else if (V5 && pd.status === 1 && pd.refundable) { failed = { runId: pd.runId, reason: 'unresolved', tier: pd.tier, refundable: true }; runFee(pd.runId).then(f => { if (failed && failed.runId === pd.runId) { failed.feeWei = f; render(); } }).catch(() => {}); }
     else if (pd.status === 1 && !pd.expired && !failed && !pendingClaim) { failed = { runId: pd.runId, reason: 'unfinished', tier: pd.tier }; runFee(pd.runId).then(f => { if (failed && failed.runId === pd.runId) { failed.feeWei = f; render(); } }).catch(() => {}); }
     else if (pd.status === 0) { if (reward) reward = null; if (failed) failed = null; if (pendingClaim) { pendingClaim = null; try { localStorage.removeItem(PCK); } catch {} } }
   }
@@ -387,7 +400,7 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
 <small>Sign <b>acceptReward(run ${esc(r.runId)}, ${r.orbs} orbs, ${r.timeSec}s, ${r.hits} hits, ${total} DOGE)</b> to accept these terms and receive the payout (after the ${FEE_PCT} fee). You can't start a new game until you sign.</small></div>
 <button id="dwaccept" ${busy ? 'disabled' : ''}>Sign &amp; accept ${total} test DOGE</button>`;
   }
-  async function runFee(runId) { const h = await call(SEL.runs + BigInt(runId).toString(16).padStart(64, '0')); return BigInt('0x' + word(h, 7)); }
+  async function runFee(runId) { const h = await runCall(runId); return BigInt('0x' + word(h, V5 ? 6 : 7)); }
   async function loadElig() { // server pre-check before paying: region, entry limit, tiers under caps + pool cover
     if (eligInflight) return eligInflight;
     eligInflight = (async () => {
@@ -414,7 +427,7 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
     if (!run && !reward && !failed && !gate) render();
     if (!quiet && elig && !elig.offline && !elig.loading) say(elig.eligible === false && !((elig.tiers || []).some(t => t.allowed)) ? '' : 'Prize pool updated.');
   }
-  const REASON = { unreachable: 'Reward server unreachable — can\'t check eligibility right now. Try again in a minute.', region_blocked: 'Paid play isn\'t available in your region.', daily_entry_limit: 'Daily entry limit reached for this wallet — come back tomorrow.', address_daily_cap: 'Daily run limit reached for this wallet.',
+  const REASON = { terms_required: 'Please accept the current Terms first (reload the page).', daily_budget: 'Today\'s prize budget is used up — paid games resume tomorrow (UTC).', pool_low: 'The prize pool is too low for this tier right now.', paused: 'Paid games are paused by the operator.', tier_disabled: 'That tier isn\'t available right now.', unreachable: 'Reward server unreachable — can\'t check eligibility right now. Try again in a minute.', region_blocked: 'Paid play isn\'t available in your region.', daily_entry_limit: 'Daily entry limit reached for this wallet — come back tomorrow.', address_daily_cap: 'Daily run limit reached for this wallet.',
     global_budget_exhausted: 'Today\'s prize budget is used up — come back tomorrow.', no_tier_available: 'No tier is available right now (prize pool or daily budget).', paused: 'Arcade is paused by the owner.',
     tier_over_payout_cap: 'over the per-payout cap', daily_budget: 'today\'s prize budget is low', pool_low: 'prize pool too low right now', tier_disabled: 'disabled', tier_not_offered: 'not offered', not_on_chain: 'not available', tier_fee_mismatch: 'config mismatch' };
   function gateCard() {
@@ -470,8 +483,10 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
     let bal = 0n; try { bal = await balance(); } catch {}
     acct.innerHTML = `<b title="${account}">${short(account)}</b> · ${fmt(bal)} test DOGE` + (extra || '') + ` · <button id="dwdisconnect">Disconnect</button>`;
     if (!busy) await syncPending();
+    if (V5 && owedWei > 0n) acct.innerHTML += ` · <button id="dwowed" ${busy ? 'disabled' : ''}>Withdraw ${fmt(owedWei)} test DOGE owed to you</button>`;
     if (reward) { btns.innerHTML = rewardCard(); return; }
     if (pendingClaim) { btns.innerHTML = `<div style="color:#ffe29a;margin:6px 0"><b>🏆 Boss defeated! Run #${esc(pendingClaim.run.runId)}</b><br>Reward server unreachable — your win is saved on this page. <small>(No forfeit: retry before the run expires ${ttlMin()} min after entry.)</small></div><button id="dwretry" ${busy ? 'disabled' : ''}>Retry claim</button>`; return; }
+    if (failed && failed.refundable) { btns.innerHTML = `<div style="color:#ffe29a;margin:6px 0"><b>Run #${esc(failed.runId)} was never resolved by the operator.</b><br>You can take your entry fee${failed.feeWei != null ? ' of ' + fmt(failed.feeWei) + ' test DOGE' : ''} back.</div><button id="dwrefund" ${busy ? 'disabled' : ''}>Get my entry back (run #${esc(failed.runId)})</button>`; return; }
     if (failed) { btns.innerHTML = `<div style="color:#ff9e9e;margin:6px 0"><b>Run #${esc(failed.runId)} ${failed.reason === 'quit' ? 'abandoned' : failed.reason === 'unfinished' ? 'is still unsigned' : 'failed'}.</b><br>Your entry fee${failed.feeWei != null ? ' of ' + fmt(failed.feeWei) + ' test DOGE' : ''} is <b>forfeited to the reward pool</b> — it will not be refunded.<br><small>Sign the transaction below to confirm this on-chain (costs a little gas). You can't start a new game until you sign (or until it auto-expires ${ttlMin()} min after entry).</small></div><button id="dwforfeit" ${busy ? 'disabled' : ''}>Sign forfeit (run #${esc(failed.runId)})</button>`; return; }
     if (run) btns.innerHTML = `<small>Run #${esc(run.runId)} paid (${esc(tierByIndex(run.tier || 0).name)} ×${tierByIndex(run.tier || 0).mult}) — beat the boss to win!</small><br><button id="dwquit">Quit run (forfeit fee)</button>`;
     else if (gate) btns.innerHTML = gateCard();
@@ -496,7 +511,7 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
     throw new Error('Timed out waiting for the transaction');
   }
   // --- wallet re-verification: fresh personal_sign right before each money-moving tx; recovered signer must be the connected account AND the run's on-chain player ---
-  async function runPlayer(runId) { const h = await call(SEL.runs + BigInt(runId).toString(16).padStart(64, '0')); return '0x' + word(h, 0).slice(24); }
+  async function runPlayer(runId) { const h = await runCall(runId); return '0x' + word(h, 0).slice(24); }
   async function verifyOwner(action, runId) {
     const OP = window.SheriffOwnerProof, E = window.ethers; if (!OP || !E) throw Object.assign(new Error('Wallet check unavailable (verification library not loaded) — blocked.'), { ownerProof: 'unavailable' });
     const expected = runId != null ? await runPlayer(runId) : account;
@@ -526,9 +541,15 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
       if (BigInt(await call(SEL.paused))) throw new Error('paused');
       await syncPending(); if (reward || failed) throw new Error('pending run');
       if ((await balance()) < fee) throw new Error('insufficient funds');
+      let data = SEL.enter + tier.index.toString(16).padStart(64, '0');
+      if (V5) { // server-signed entry voucher (eligibility, 18+, region, tier, expiry, nonce); no voucher -> no transaction
+        let v = null; try { v = await fetch(API + '/voucher', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify({ player: account, tier: tier.index, ageConfirmed: true, termsVersion: TERMS_V }) }).then(r => r.json()); } catch {}
+        if (!v) throw new Error('elig:unreachable'); if (!v.ok) throw new Error('elig:' + v.error);
+        if (String(v.player).toLowerCase() !== account.toLowerCase() || v.tier !== tier.index || String(v.arcade).toLowerCase() !== ARCADE) throw new Error('Entry pass mismatch — reload the page.');
+        data = window.ethers.Interface.from(['function enter(uint8,uint8,bytes8,uint64,bytes) payable returns (uint256)']).encodeFunctionData('enter', [v.tier, v.flags, v.region, v.expiry, v.sig]); }
       await verifyOwner('enter', null);
       say('✔ Wallet verified. Confirm the entry payment in your wallet…');
-      const hash = await rpc('eth_sendTransaction', [{ from: account, to: ARCADE, value: '0x' + fee.toString(16), data: SEL.enter + tier.index.toString(16).padStart(64, '0') }]);
+      const hash = await rpc('eth_sendTransaction', [{ from: account, to: ARCADE, value: '0x' + fee.toString(16), data }]);
       say(`Entry sent — waiting for confirmation… <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">view tx</a>`);
       const rc = await waitReceipt(hash);
       if (rc.status !== '0x1' && rc.status !== 1) throw new Error('Entry transaction reverted');
@@ -539,6 +560,16 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
       say(`Paid ✔ <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">entry tx</a> — go, Sheriff!`);
       ui.className = 'mini'; await render(); window.SheriffGame && window.SheriffGame.startGame();
     } catch (e) { await refreshAccount(); say(ownerErr(e) || errText(e), true); }
+    busy = false; render();
+  }
+  async function simpleTx(label, data, done) { // v5 player-side exits: refundUnresolved(runId) / withdrawOwed()
+    if (busy) return; busy = true; render();
+    try { if (!(await ensureChain())) throw new Error('Wrong network');
+      say(`Confirm <b>${esc(label)}</b> in your wallet…`); const hash = await rpc('eth_sendTransaction', [{ from: account, to: ARCADE, value: '0x0', data }]);
+      const rc = await waitReceipt(hash); if (rc.status !== '0x1' && rc.status !== 1) throw new Error(label + ' reverted');
+      window.SheriffRewards['last_' + label] = { txid: hash }; done && done();
+      say(`✔ ${esc(label)} confirmed. <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">view tx</a>`);
+    } catch (e) { await refreshAccount(); say(errText(e), true); }
     busy = false; render();
   }
   async function signForfeit() {
@@ -592,7 +623,7 @@ if (typeof window !== 'undefined') window.SheriffTierUi = api;
     else if (id === 'dwgateno') { gate = false; say(''); render(); }
     else if (id === 'dwlimit') { const cur = ls.get(SELF_KEY); const v = prompt('Responsible play: max paid games per day on this device (empty = no limit)', cur || ''); if (v !== null) { const n = parseInt(v, 10); ls.set(SELF_KEY, n > 0 ? n : null); say(n > 0 ? `Daily limit set: ${n} paid game(s).` : 'Daily limit removed.'); render(); } }
     else if (id === 'dweligrefresh') refreshElig();
-    else if (id === 'dwpay') pay(); else if (id === 'dwforfeit') signForfeit(); else if (id === 'dwaccept') signAccept(); else if (id === 'dwretry') retryClaim();
+    else if (id === 'dwpay') pay(); else if (id === 'dwforfeit') signForfeit(); else if (id === 'dwaccept') signAccept(); else if (id === 'dwretry') retryClaim(); else if (id === 'dwrefund') simpleTx('refundUnresolved', SEL.refundUnresolved + BigInt(failed.runId).toString(16).padStart(64, '0'), () => { failed = null; }); else if (id === 'dwowed') simpleTx('withdrawOwed', SEL.withdrawOwed, () => { owedWei = 0n; });
     else if (id === 'dwquit') { if (confirm('Quit this run? Your entry fee is forfeited to the pool — no refund.')) fail('quit'); } else if (id === 'dwmm') location.href = 'https://metamask.app.link/dapp/' + location.host + location.pathname;
   });
   function getSession(r, n) { // one session per paid run; retries transient network errors (re-reading the server URL first)

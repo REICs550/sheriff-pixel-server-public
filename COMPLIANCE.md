@@ -54,6 +54,17 @@ Status key: ✅ built · 🟡 built, needs legal sign-off or config for mainnet 
 - 🟡 For mainnet: register production origins on the **Live** client ID, use it in the production build, tell the DogeOS team the networks and every origin, and tell them before any domain change.
 - ⬜ The public docs don't publish a content policy for real-money games; ask the DogeOS team in Discord whether paid-entry skill games are allowed on the mainnet listing / homepage before launch.
 
+## 6b. v5 on-chain protections (testnet since 2026-11-28)
+- [x] **Entry pass (voucher):** the server signs an EIP-712 entry pass only after its eligibility checks (region list, entry limits, tier/pool, daily
+  budget, 18+ confirmation and the current terms version). The pass carries `flags` (eligible, age OK), the region code, a ≤ 1 h expiry and a
+  per-wallet nonce; the contract rejects missing flags, blocked regions, expired or replayed passes. Separate voucher key.
+- [x] **Player refund rights:** a posted win is paid to the player by anyone after 1 day (`settle`) — the operator can't sit on a win; a run the
+  operator never resolves can be refunded by the player after runTtl + 3 days (`refundUnresolved`), even while paused.
+- [x] **Daily payout ceiling** (20 test DOGE/day) enforced by the contract, in addition to the server budget.
+- [x] **Timelocked rule changes and withdrawals** (1 h on testnet; ≥ 24 h planned for mainnet), never applied to runs already paid for.
+- [x] Terms version `2026-11-28b` describes the above; players must accept again.
+- [ ] Owner on a hardware wallet / Safe (MAINNET.md §2b) before mainnet.
+
 ## 7. Before mainnet (sign-off)
 1. ⬜ Written attorney review of sections 1–5 (game classification, fee, license needs, blocked lists, Terms, tax/KYC).
 2. ⬜ Update `src/geo.js` lists and `terms.html` per that review; bump `TERMS_VERSION`.

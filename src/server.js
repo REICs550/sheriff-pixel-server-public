@@ -108,7 +108,7 @@ if (require.main === module) {
   if (rewards.cfg.mode === 'batch') setInterval(() => rewards.flush(payer).catch(() => {}), +(process.env.BATCH_INTERVAL_MS || 600000));
   const port = +(process.env.PORT || 8787);
   const tag = net.isTestnet ? 'TESTNET' : 'MAINNET';
-  app.listen(port, () => console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=v' + (arcade.version || 4) + ' ' + arcade.address() + (voucher ? ' voucherSigner=' + voucher.address : '') + ' geo=' + geo.mode + '/' + geo.lookup : ''} hot wallet=${w.address}`));
+  app.listen(port, () => console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=v' + (arcade.version || 4) + ' ' + arcade.address() + (voucher ? ' voucherSigner=' + voucher.address : '') + ' geo=' + geo.mode + '/' + geo.lookup : ''} ${v5 && arcade ? 'resolver=' + (arcade.contract.runner && arcade.contract.runner.address) + ' (old hot wallet ' + w.address + ' not used by v5)' : 'hot wallet=' + w.address}`));
 }
 // Replay guard for owner-proof nonces that forgets entries older than maxAgeMs (Map keeps insertion order: oldest first).
 function boundedNonceSet(maxAgeMs, maxSize = 50000) {

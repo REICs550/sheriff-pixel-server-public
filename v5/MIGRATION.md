@@ -1,6 +1,18 @@
-# SheriffArcade v4 → v5 migration plan (TESTNET; nothing here has been executed)
+# SheriffArcade v4 → v5 migration plan (TESTNET)
 
-v5 is **not deployed**. These steps need Eric's go-ahead and the role decisions at the bottom. Mainnet stays off until DogeOS mainnet launches.
+## EXECUTED 2026-11-28 on DogeOS Chikyu TESTNET (Eric approved 15:28 CST)
+- v5 = `0x861051870A41d444831E3964a51B7e6b573E29E0` (osaka, solc 0.8.39, bytecode + config verified on-chain by `v5/ops/02-deploy.js --verify-only`).
+- Roles (all keys on the box in `.secrets/`, mode 600, never printed): owner `0xd36D70C0FACE3657417154bFE80139D8c9885a6E` (`dogeos-v5-owner.json`),
+  pause guardian `0x92d2670f3adC230C4037b576B1E680a4A71C0866` (`dogeos-v5-guardian.json`), resolver `0x9A09a665582b690481a149D99335eD350126aB09`
+  (`dogeos-v5-resolver.json`), voucher signer `0xAa1F183ED17b102D5947197AC19d90f06e1E03B1` (`dogeos-v5-voucher.json`), fee recipient
+  `0x5496e08d5e1DccC38Bcb67356aE46299Ab008DD6` (`dogeos-v5-fees.json`).
+- Numbers: daily payout ceiling 20 DOGE, timelock 1 h, settleDelay 1 day, refundGrace 3 days, tiers 1/2/5 x1/x2/x5, 1% fee.
+- Funding: RewardPool `withdraw(9.5)` → owner/resolver/guardian gas. v4 had **no open runs** (`reserved = 0`), then `setPaused(true)`, `sweepFees`,
+  `withdraw(27.14)` and 28.90 test DOGE sent to v5 (`v5/ops/03-migrate.js`, aborts if any v4 run is open). Every tx hash: `v5/ops/txlog.md`.
+- Server + dApp switched (`src/arcade-v5.js`, `src/voucher.js`, `POST /voucher`, sweeper), terms `2026-11-28b`, Pages rebuilt; live e2e passed.
+- **Still open:** owner handoff to a hardware wallet / Safe (section 4) before any mainnet; guardian drill; resolver rotation drill.
+
+The original plan follows for reference.
 
 ## 0. Before anything
 - Decide the role addresses (below). Owner should NOT be the box hot wallet: use a hardware wallet (Ledger/Trezor via MetaMask) or a Safe multisig

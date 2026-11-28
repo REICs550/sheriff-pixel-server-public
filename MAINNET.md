@@ -27,7 +27,13 @@ Set these on the **mainnet** profile (env vars are the preferred way; do not com
 | RPC | `DOGEOS_RPC_URL` | `https://rpc.testnet.dogeos.com/` | **TBD** — production RPC |
 | Explorer | `DOGEOS_EXPLORER` | `https://blockscout.testnet.dogeos.com` | **TBD** |
 | Alt explorer | `DOGEOS_ALT_EXPLORER` | `https://dogeos-testnet.l2scan.co` | **TBD** |
-| SheriffArcade address | `ARCADE_ADDRESS` | `0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a` (v4: tiers + 1% fee; v3 `0x5F86…04A4` paused and drained) | **TBD** — *new* mainnet deploy; never reuse the testnet contract |
+| SheriffArcade address | `ARCADE_ADDRESS` | `0x861051870A41d444831E3964a51B7e6b573E29E0` (v5; v4 `0xf24E…E49a` and v3 paused and drained) | **TBD** — *new* v5 mainnet deploy; never reuse the testnet contract |
+| Arcade version | `ARCADE_VERSION` | `5` | `5` |
+| Owner (v5) | `ARCADE_OWNER_ADDRESS` | `0xd36D…5a6E` (box key, temporary) | **TBD** — hardware wallet or Safe, never a box key |
+| Pause guardian (v5) | `PAUSE_GUARDIAN_ADDRESS` | `0x92d2…0866` | **TBD** — new key (e.g. Eric's phone wallet) |
+| Resolver (v5) | `RESOLVER_ADDRESS` + `RESOLVER_KEY_FILE` | `0x9A09…aB09` / `.secrets/dogeos-v5-resolver.json` | **TBD** — new key file; server refuses testnet files/addresses |
+| Voucher signer (v5) | `VOUCHER_SIGNER_ADDRESS` + `VOUCHER_KEY_FILE` | `0xAa1F…03B1` / `.secrets/dogeos-v5-voucher.json` | **TBD** — new key file, separate from the resolver |
+| Daily payout ceiling (v5) | `DAILY_CAP_DOGE` | `20` | **TBD** |
 | RewardPool address (if used) | `REWARD_POOL_ADDRESS` | `0x18518D55E095D2A57E32a9cAC799a57cd0367EB1` | **TBD** — only if that path is used |
 | Prize wallet address | `PRIZE_WALLET_ADDRESS` | `0x443d46F05622590890b89866817B10Db6d233a2E` | **TBD** — a **new** mainnet wallet |
 | Prize wallet key file | `DOGEOS_MAINNET_WALLET_FILE` or `PRIZE_WALLET_FILE` | `.secrets/dogeos-wallet.json` | **Required** — a different path, e.g. `.secrets/dogeos-mainnet-wallet.json` |
@@ -70,6 +76,15 @@ Compliance items (age gate, terms, region blocking, responsible play) are tracke
 2. Store it as `.secrets/dogeos-mainnet-wallet.json` (mode `0600`, already gitignored). Put the public address in `PRIZE_WALLET_ADDRESS` and in a public `DOGEOS_MAINNET_ADDRESS.txt` if you want a non-secret record.
 3. Prefer a hardware-backed or KMS key once real value is involved; keep only a small hot-wallet float, with the rest in cold storage, plus alerts on low balance and unexpected outflow.
 4. The server will exit if this file is missing, if its path is the testnet file, or if the address matches the testnet hot wallet.
+
+## 2b. v5 roles and owner handoff (required before mainnet)
+
+On testnet the v5 owner is a key on the box (`.secrets/dogeos-v5-owner.json`) — acceptable only for test DOGE. Before mainnet (and ideally soon on testnet):
+1. Pick the owner: a hardware wallet (Ledger/Trezor through MetaMask) or a Safe multisig if Safe is available on DogeOS (e.g. 2-of-3).
+2. From the current owner: `transferOwnership(<new owner>)`; from the new owner: `acceptOwnership()` (two-step; nothing changes until accepted).
+3. Check `owner()` on the explorer, then securely delete `.secrets/dogeos-v5-owner.json` (it no longer holds any role).
+4. Guardian drill: guardian `pause()`, owner `unpause()`. Resolver rotation drill: owner `setRoles(...)` with a new resolver key, update `RESOLVER_KEY_FILE`.
+5. Mainnet: all four role keys must be new (the server refuses testnet key files/addresses and a shared resolver/voucher key); timelock ≥ 24 h.
 
 ## 3. Contract deploy steps (only after mainnet RPC exists)
 
