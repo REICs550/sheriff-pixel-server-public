@@ -37,3 +37,12 @@ test('owner-proof nonce set forgets old nonces (bounded memory)', () => {
     const small = boundedNonceSet(1e9, 3); for (const k of 'wxyz') small.add(k); assert.equal(small.size, 3); assert.ok(!small.has('w'));
   } finally { Date.now = real; }
 });
+
+test('SERVE_GAME=0: no game files (debug hooks) served, but / still answers 200 for the tunnel health check', async () => {
+  const prev = process.env.SERVE_GAME; process.env.SERVE_GAME = '0';
+  try {
+    const { mountGame } = require('../src/server'); const srv = mountGame(createApp({ rewards: createRewards({ secret: 'x', mode: 'manual' }), payer: async () => ({}) })).listen(0); const base = `http://127.0.0.1:${srv.address().port}`;
+    const st = async u => { const r = await fetch(base + u); await r.text(); return r.status; };
+    try { assert.equal(await st('/'), 200); assert.equal(await st('/game.js'), 404); } finally { srv.closeAllConnections(); srv.close(); }
+  } finally { if (prev === undefined) delete process.env.SERVE_GAME; else process.env.SERVE_GAME = prev; }
+});

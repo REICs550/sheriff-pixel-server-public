@@ -78,7 +78,7 @@ if (require.main === module) {
   const geo = require('./geo').createGeo({ mode: net.geoMode, lookup: net.geoLookup });
   const arcade = backend === 'dogeos' && process.env.ARCADE !== '0' ? require('./arcade').createArcadeChain() : undefined;
   const app = createApp({ rewards, payer, arcade, geo, network });
-  if (process.env.SERVE_GAME !== '0') app.use('/', express.static(path.join(__dirname, '..', 'game')));
+  mountGame(app);
   if (rewards.cfg.mode === 'batch') setInterval(() => rewards.flush(payer).catch(() => {}), +(process.env.BATCH_INTERVAL_MS || 600000));
   const port = +(process.env.PORT || 8787);
   const tag = net.isTestnet ? 'TESTNET' : 'MAINNET';
@@ -90,4 +90,10 @@ function boundedNonceSet(maxAgeMs, maxSize = 50000) {
   return { has: k => m.has(k), get size() { return m.size; },
     add(k) { const t = Date.now(); m.set(k, t); for (const [x, at] of m) { if (t - at > maxAgeMs || m.size > maxSize) m.delete(x); else break; } } };
 }
-module.exports = { createApp, boundedNonceSet };
+// SERVE_GAME=0 (live tunnel): don't serve game/ (its game.js keeps the local-only debug hooks); / still answers 200 for the tunnel health check.
+function mountGame(app) {
+  if (process.env.SERVE_GAME !== '0') app.use('/', express.static(path.join(__dirname, '..', 'game')));
+  else app.get('/', (req, res) => res.type('text/plain').send('sheriff-rewards API (testnet). The game is at https://reics550.github.io/sheriff-pixel/'));
+  return app;
+}
+module.exports = { createApp, boundedNonceSet, mountGame };
