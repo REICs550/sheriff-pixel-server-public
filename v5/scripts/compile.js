@@ -5,12 +5,12 @@ function compile({ osaka = false, file = 'SheriffArcadeV5.sol', name = 'SheriffA
   const solc = osaka ? require('solc-osaka') : require('../../node_modules/solc');
   const src = fs.readFileSync(path.join(__dirname, '..', 'contracts', file), 'utf8');
   const input = { language: 'Solidity', sources: { [file]: { content: src } }, settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: evm || (osaka ? 'osaka' : 'shanghai'),
-    outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object'] } } } };
+    outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.deployedBytecode.immutableReferences', 'metadata'] } } } };
   const out = JSON.parse(solc.compile(JSON.stringify(input)));
   const errs = (out.errors || []).filter(e => e.severity === 'error'); if (errs.length) throw new Error(errs.map(e => e.formattedMessage).join('\n'));
   const warns = (out.errors || []).filter(e => e.severity === 'warning').map(e => e.formattedMessage);
   const c = out.contracts[file][name];
-  return { abi: c.abi, bytecode: '0x' + c.evm.bytecode.object, runtimeBytes: c.evm.deployedBytecode.object.length / 2, solc: solc.version(), evmVersion: input.settings.evmVersion, warns };
+  return { abi: c.abi, bytecode: '0x' + c.evm.bytecode.object, deployedBytecode: '0x' + c.evm.deployedBytecode.object, immutableReferences: c.evm.deployedBytecode.immutableReferences, runtimeBytes: c.evm.deployedBytecode.object.length / 2, solc: solc.version(), evmVersion: input.settings.evmVersion, warns };
 }
 module.exports = { compile };
 if (require.main === module) {

@@ -1,0 +1,64 @@
+{
+ "chainId": 6281971,
+ "version": 5,
+ "address": "0x861051870A41d444831E3964a51B7e6b573E29E0",
+ "previous": "0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a",
+ "deployTx": "0xe2054c54c6e648d3c2f1acaeba0fd750873fd532d2ac7f49c4a842848ef3682b",
+ "block": 9881943,
+ "deployedAt": "2026-11-28T21:30:55.608Z",
+ "solc": "0.8.39+commit.ce47f2c8.Emscripten.clang",
+ "evmVersion": "osaka",
+ "owner": "0xd36D70C0FACE3657417154bFE80139D8c9885a6E",
+ "roles": {
+  "resolver": "0x9A09a665582b690481a149D99335eD350126aB09",
+  "voucherSigner": "0xAa1F183ED17b102D5947197AC19d90f06e1E03B1",
+  "pauseGuardian": "0x92d2670f3adC230C4037b576B1E680a4A71C0866",
+  "feeRecipient": "0x5496e08d5e1DccC38Bcb67356aE46299Ab008DD6"
+ },
+ "dailyCapDoge": "20",
+ "timelockDelaySec": 3600,
+ "config": {
+  "base": "500000000000000000",
+  "perOrb": "30000000000000000",
+  "maxTimeBonus": "600000000000000000",
+  "hitPenalty": "200000000000000000",
+  "cap": "2000000000000000000",
+  "parTime": "120",
+  "zeroTime": "300",
+  "minTime": "60",
+  "runTtl": "1800",
+  "maxOrbs": "30",
+  "maxHits": "2",
+  "houseFeeBps": "100",
+  "settleDelay": "86400",
+  "refundGrace": "259200"
+ },
+ "tiers": [
+  {
+   "fee": "1000000000000000000",
+   "multX100": 100,
+   "enabled": true
+  },
+  {
+   "fee": "2000000000000000000",
+   "multX100": 200,
+   "enabled": true
+  },
+  {
+   "fee": "5000000000000000000",
+   "multX100": 500,
+   "enabled": true
+  }
+ ],
+ "verified": {
+  "bytecode": true,
+  "chainId": true,
+  "domainSeparator": true,
+  "config": true,
+  "tiers": true,
+  "roles": true,
+  "dailyCap": true,
+  "timelock": true,
+  "notPaused": true
+ }
+}
