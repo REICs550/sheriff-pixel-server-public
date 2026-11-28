@@ -1,6 +1,7 @@
 #!/bin/bash
-# Self-healing restart loop for an accountless Pinggy SSH tunnel (SSH over TLS to a.pinggy.io:443 via the CONNECT
-# egress proxy; falls back to a direct TLS connection if the proxy path fails). Free tunnels expire after 60 min.
+# Self-healing restart loop for an accountless Pinggy SSH tunnel (SSH over TLS to a.pinggy.io:443).
+# Prefer a direct TLS connection: the box CONNECT proxy can drop long-lived tunnels after 10-20 minutes.
+# Fall back to the proxy if direct connect fails twice in a row. Free tunnels expire after 60 min.
 # Current URL -> logs/tunnel-url.txt; scripts/publish-api-url.sh pushes it to rewards-api.json.
 # Each attempt: ssh output goes to a file (not a pipe, so a leftover openssl can't block EOF); the attempt is
 # killed if no URL appears within 90 s or if the URL stops answering; openssl/ssh children are always cleaned up.
@@ -12,7 +13,7 @@ cleanup(){ [ -n "$SP" ] && kill "$SP" 2>/dev/null; pkill -f "openssl s_client .*
 trap 'cleanup; exit 0' TERM INT
 while true; do
   cleanup; sleep 1
-  if [ $fails -ge 2 ] && [ $((fails % 2)) -eq 0 ]; then PX=""; log "trying direct TLS (no proxy)"; else PX="-proxy $P"; fi
+  if [ $fails -ge 2 ] && [ $((fails % 2)) -eq 0 ]; then PX="-proxy $P"; log "trying TLS via egress proxy"; else PX=""; log "trying direct TLS"; fi
   : > "$OUT"
   setsid ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=20 \
     -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o ConnectTimeout=30 \
@@ -27,7 +28,8 @@ while true; do
         if [ "$url" != "$(cat logs/tunnel-url.txt 2>/dev/null)" ]; then echo "$url" > logs/tunnel-url.txt; scripts/publish-api-url.sh "$url" >> logs/tunnel.log 2>&1 & fi
       elif [ $(( $(date +%s) - start )) -ge 90 ]; then log "no URL within 90 s, restarting"; break; fi
     elif [ $(( $(date +%s) % 60 )) -lt 5 ]; then
-      c=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$url/")
+      c=$(curl -s -o /dev/null -m 15 -w '%{http_code}' -H 'X-Pinggy-No-Screen: 1' "$url/health")
+      if [ "$c" != 200 ]; then sleep 3; c=$(curl -s -o /dev/null -m 15 -w '%{http_code}' -H 'X-Pinggy-No-Screen: 1' "$url/health"); fi
       if [ "$c" = 200 ]; then bad=0; else bad=$((bad+1)); log "health check $url -> $c ($bad)"; [ $bad -ge 2 ] && { log "URL stopped answering, restarting"; break; }; fi
     fi
   done
