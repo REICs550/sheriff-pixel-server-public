@@ -3,8 +3,8 @@
 // Flow: Connect Wallet (EIP-1193) -> switch/add DogeOS Chikyu -> Pay entry fee via SheriffArcade.enter() -> play ->
 // beat the boss -> backend verifies and posts the result (submitResult) -> PLAYER signs acceptReward(...) -> reward paid.
 // v4 rules: player picks an entry tier (testnet 1 / 2 / 5 test DOGE): higher tier = faster, harder game and reward x1 / x2 / x5.
-// Reward ONLY for beating the High Noon boss: clamp(0.5 + 0.03/orb + time bonus (0.6 at <=2:00 -> 0 at 5:00) - 0.2/hit, 0.5, 2) x tier,
-// minus a 1% house fee on winnings. 18+ and Terms & Official Rules (terms.html) must be accepted before the first paid game (remembered locally).
+// Reward ONLY for beating the High Noon boss: clamp(base + perOrb*orbs + time bonus - hitPenalty*hits, base, cap) x tier, minus the house fee on winnings.
+// The numbers come from SHERIFF_NETWORK.formula (build time) and are re-read from the contract's cfg() over RPC; the on-chain values win. 18+ and Terms & Official Rules (terms.html) must be accepted before the first paid game (remembered locally).
 // One unsigned run per wallet: no new game until the last result is signed (acceptReward or acknowledgeForfeit). Dying/quitting forfeits the entry fee to
 // the pool: the player signs acknowledgeForfeit(runId) to confirm; unsigned runs forfeit automatically after 30 min.
 (function () {
@@ -30,6 +30,37 @@
   const NET0 = window.SHERIFF_NETWORK || {};
   const TIERS = (NET0.tiers && NET0.tiers.length ? NET0.tiers : [{ index: 0, name: 'Deputy', feeDoge: '1', mult: 1, maxGrossDoge: 2, maxNetDoge: 1.98, offered: true, difficulty: {} }]).filter(t => t.offered !== false);
   const FEE_BPS = NET0.houseFeeBps == null ? 100 : NET0.houseFeeBps, FEE_PCT = (FEE_BPS / 100).toString().replace(/\.0+$/, '') + '%';
+  // --- reward formula: build-time profile, then verified against the contract (cfg()) so the rules shown always match the chain ---
+  const COIN = NET0.isTestnet === false ? 'DOGE' : 'test DOGE';
+  const fromProfile = f => f && f.baseDoge != null ? { base: +f.baseDoge, perOrb: +f.perOrbDoge, timeBonus: +f.maxTimeBonusDoge, hitPenalty: +f.hitPenaltyDoge, cap: +f.capDoge,
+    parTime: +f.parTime, zeroTime: +f.zeroTime, minTime: +f.minTime, runTtl: +f.runTtl, maxOrbs: +f.maxOrbs, maxHits: +f.maxHits, feeBps: FEE_BPS, source: 'config' } : null;
+  let FORM = fromProfile(NET0.formula);
+  const n4 = v => +(+v).toFixed(4), mmssT = t => Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'), ttlMin = () => FORM ? Math.round(FORM.runTtl / 60) : 30;
+  const feePct = () => ((FORM ? FORM.feeBps : FEE_BPS) / 100).toString().replace(/\.0+$/, '') + '%';
+  const netOf = g => g * (1 - (FORM ? FORM.feeBps : FEE_BPS) / 10000);
+  const tierRange = t => FORM ? { minGross: n4(FORM.base * t.mult), maxGross: n4(FORM.cap * t.mult), minNet: n4(netOf(FORM.base * t.mult)), maxNet: n4(netOf(FORM.cap * t.mult)) } : { minGross: '?', maxGross: '?', minNet: '?', maxNet: t.maxNetDoge };
+  function rulesHtml() {
+    if (!FORM) return '<b>Reward formula:</b> loading from the contract…';
+    const F = FORM, ranges = TIERS.map(t => { const r = tierRange(t); return `${esc(t.name)} (entry ${esc(t.feeDoge)}): ${r.minNet}–${r.maxNet}`; }).join(' · ');
+    return `<b>Beat the High Noon boss</b> to earn (×tier):<br>${n4(F.base)} base + ${n4(F.perOrb)} per orb (${F.maxOrbs}) + time bonus (${n4(F.timeBonus)} at ≤${mmssT(F.parTime)}, fading to 0 at ${mmssT(F.zeroTime)}) − ${n4(F.hitPenalty)} per hit taken · min ${n4(F.base)}, max ${n4(F.cap)}.<br>`
+      + `<b>${feePct()} fee on winnings</b> (taken only from a win; nothing extra on a loss). <b>What a win pays after the fee:</b> ${ranges} ${COIN}.<br>`
+      + `<b>A low-scoring win can pay back less than your entry</b> (e.g. few orbs, slow time, hits taken).<br>`
+      + `<b>Boss duel timing is fixed</b>: the DRAW signal follows the same published sequence for every player and every run — no random luck decides a duel.`
+      + `<br><small id="dwformsrc">${F.source === 'chain' ? '✔ numbers read from the contract' : 'numbers from the game config (checking the contract…)'}</small>`;
+  }
+  async function verifyFormulaOnChain() { // public RPC read of cfg(); no wallet needed
+    if (!NET0.rpcUrl || !ARCADE) return;
+    try {
+      const j = await fetch(NET0.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: ARCADE, data: '0x0457dad2' }, 'latest'] }) }).then(r => r.json());
+      const h = j && j.result; if (!h || h.length < 2 + 64 * 12) return;
+      const w = i => BigInt('0x' + h.slice(2 + i * 64, 2 + (i + 1) * 64)), d = i => Number(w(i) / 10n ** 12n) / 1e6;
+      const c = { base: d(0), perOrb: d(1), timeBonus: d(2), hitPenalty: d(3), cap: d(4), parTime: Number(w(5)), zeroTime: Number(w(6)), minTime: Number(w(7)), runTtl: Number(w(8)), maxOrbs: Number(w(9)), maxHits: Number(w(10)), feeBps: Number(w(11)), source: 'chain' };
+      const was = FORM; FORM = c;
+      if (was && ['base', 'perOrb', 'timeBonus', 'hitPenalty', 'cap', 'parTime', 'zeroTime', 'feeBps'].some(k => Math.abs(was[k] - c[k]) > 1e-9)) console.warn('Sheriff Pixel: game config differs from the contract; showing the on-chain numbers', was, c);
+      const el = document.getElementById('dwrules'); if (el) el.innerHTML = rulesHtml();
+      if (typeof render === 'function') render();
+    } catch {}
+  }
   const TERMS_V = NET0.termsVersion || '2026-11-26', TERMS_KEY = 'sheriffTermsAccepted', TIER_KEY = 'sheriffTier', SELF_KEY = 'sheriffSelfLimit', SELF_COUNT = 'sheriffSelfCount';
   const DIFF_LABEL = ['Normal', 'Hard: faster bandits, quicker draw', 'Very hard: fastest bandits, quickest draw'];
   const ls = { get: k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
@@ -120,15 +151,15 @@
   }
   const ui = document.createElement('div'); ui.id = 'dw';
   ui.innerHTML = `<div id="dwc"><h2 class="big">🤠 Sheriff Pixel — Pay to Play</h2>
-<div class="big"><small>DogeOS Chikyu <b>TESTNET</b> · test DOGE only, no real value · 18+ · <a href="terms.html" target="_blank" rel="noopener">Terms &amp; Official Rules</a><br>Pick an entry tier: <b>${TIERS.map(t => esc(t.name) + ' ' + esc(t.feeDoge) + ' (x' + t.mult + ')').join(' · ')}</b> test DOGE. Higher tier = faster, harder game and a bigger reward.<br><b>Beat the High Noon boss</b> to earn (×tier):<br>0.5 base + 0.03 per orb (30) + time bonus (0.6 at ≤2:00, fading to 0 at 5:00) − 0.2 per hit taken · min 0.5, max 2.<br><b>${FEE_PCT} fee on winnings</b> (taken only from a win; nothing extra on a loss).<br>You sign <b>acceptReward</b> in your wallet to collect it.<br><b>Die or quit = entry fee forfeited to the pool (no refund)</b> — you sign that too.<br>🔒 <b>Wallet check:</b> before you pay, accept a reward or sign a forfeit, your wallet will ask you to sign a free message (no transaction) and may ask for your password or Face ID — that proves the wallet is really yours.<br><b>No new game until your last result is signed.</b></small></div>
+<div class="big"><small>${NET0.isTestnet === false ? 'DogeOS <b>MAINNET</b>' : 'DogeOS Chikyu <b>TESTNET</b> · test DOGE only, no real value'} · 18+ · <a href="terms.html" target="_blank" rel="noopener">Terms &amp; Official Rules</a><br>Pick an entry tier: <b>${TIERS.map(t => esc(t.name) + ' ' + esc(t.feeDoge) + ' (x' + t.mult + ')').join(' · ')}</b> ${COIN}. Higher tier = faster, harder game and a bigger reward.<br><span id="dwrules">${rulesHtml()}</span><br>You sign <b>acceptReward</b> in your wallet to collect it.<br><b>Die or quit = entry fee forfeited to the pool (no refund)</b> — you sign that too.<br>Each paid game also costs two small network fees (entry, then accept or forfeit).<br>🔒 <b>Wallet check:</b> before you pay, accept a reward or sign a forfeit, your wallet will ask you to sign a free message (no transaction) and may ask for your password or Face ID — that proves the wallet is really yours.<br><b>No new game until your last result is signed.</b></small></div>
 <div id="dwacct"></div><div id="dwbtns">${CONNECT_BTNS}</div><div id="dwmsg"></div>
-<div class="big"><small>⚠ <b>Risk:</b> skill game, not a lottery: there are no fixed odds — whether you win depends only on how you play. If you don't beat the boss you lose your whole entry fee. Only play with what you can afford to lose.<br>No test DOGE? <a href="${FAUCET}" target="_blank" rel="noopener">Get some from the faucet</a> · <a id="dwcontract" target="_blank" rel="noopener" href="${EXPLORER}/address/${ARCADE}">contract</a></small></div>
+<div class="big"><small>⚠ <b>Risk:</b> skill game, not a lottery: no random prize draws, and the boss duel uses the same fixed timing for everyone, so your result comes from how you play (your device and connection can also affect it). If you don't beat the boss you lose your whole entry fee, and a low-scoring win can pay back less than you paid. Only play with what you can afford to lose.<br>No test DOGE? <a href="${FAUCET}" target="_blank" rel="noopener">Get some from the faucet</a> · <a id="dwcontract" target="_blank" rel="noopener" href="${EXPLORER}/address/${ARCADE}">contract</a></small></div>
 <div id="dwfoot"><small><a href="terms.html" target="_blank" rel="noopener">Terms &amp; Official Rules</a> · <a href="terms.html#privacy" target="_blank" rel="noopener">Privacy</a> · <a href="terms.html#responsible" target="_blank" rel="noopener">Responsible play</a> · <button id="dwlimit" class="lnk">Set my daily limit</button></small></div></div>`;
   const banner = document.createElement('div'); banner.id = 'tnet';
   banner.innerHTML = (NET.isTestnet === false)
       ? `⚠ MAINNET — ${CHAIN.chainName} (chain ${NET.chainId || CHAIN.chainId})`
       : `⚠ TESTNET — DogeOS Chikyu (chain 6281971) · test DOGE has no value · <a href="${FAUCET}" target="_blank" rel="noopener">faucet</a>`;
-  document.addEventListener('DOMContentLoaded', () => { document.body.appendChild(banner); document.body.appendChild(ui); inAppBanner(); render(); });
+  document.addEventListener('DOMContentLoaded', () => { document.body.appendChild(banner); document.body.appendChild(ui); inAppBanner(); render(); verifyFormulaOnChain(); });
   ['keydown', 'keyup', 'pointerdown', 'touchstart'].forEach(ev => ui.addEventListener(ev, e => e.stopPropagation()));
   const $ = id => document.getElementById(id);
   const say = (html, err) => { const m = $('dwmsg'); if (m) { m.innerHTML = html; m.className = err ? 'err' : ''; } };
@@ -183,9 +214,9 @@
     const r = reward, b = r.breakdown, total = fmt(r.rewardWei), t = tierByIndex(r.tier || 0), m = (b && b.mult) || t.mult || 1;
     const feeW = r.houseFeeWei != null ? BigInt(r.houseFeeWei) : (b && b.houseFeeWei ? BigInt(b.houseFeeWei) : null), gross = feeW != null ? fmt(BigInt(r.rewardWei) + feeW) : (b ? b.gross : '?');
     const rows = b ? `<table class="rw"><tr><td>Tier</td><td>${esc(t.name)} ×${m}</td></tr>
-<tr><td>Base (beat the boss)</td><td>+${b.base}</td></tr><tr><td>Orbs ${r.orbs} × ${+(0.03 * m).toFixed(4)}</td><td>+${b.orbBonus}</td></tr>
-<tr><td>Time ${mmss(r.timeSec)} (par 2:00)</td><td>+${b.timeBonus}</td></tr><tr><td>Damage ${r.hits} hit${r.hits === 1 ? '' : 's'} × ${+(0.2 * m).toFixed(4)}</td><td>−${b.damagePenalty}</td></tr>
-<tr><td>Winnings (min ${+(0.5 * m).toFixed(4)}, max ${+(2 * m).toFixed(4)})</td><td>${gross}</td></tr>
+<tr><td>Base (beat the boss)</td><td>+${b.base}</td></tr><tr><td>Orbs ${r.orbs}${FORM ? ' × ' + n4(FORM.perOrb * m) : ''}</td><td>+${b.orbBonus}</td></tr>
+<tr><td>Time ${mmss(r.timeSec)}${FORM ? ' (par ' + mmssT(FORM.parTime) + ')' : ''}</td><td>+${b.timeBonus}</td></tr><tr><td>Damage ${r.hits} hit${r.hits === 1 ? '' : 's'}${FORM ? ' × ' + n4(FORM.hitPenalty * m) : ''}</td><td>−${b.damagePenalty}</td></tr>
+<tr><td>Winnings${FORM ? ' (min ' + n4(FORM.base * m) + ', max ' + n4(FORM.cap * m) + ')' : ''}</td><td>${gross}</td></tr>
 <tr><td>House fee (${FEE_PCT} of winnings)</td><td>−${feeW != null ? fmt(feeW) : b.houseFee}</td></tr>
 <tr><td><b>You receive</b></td><td><b>${total}</b></td></tr></table>` : `<div>${esc(t.name)} ×${m} · orbs ${r.orbs} · time ${mmss(r.timeSec)} · ${r.hits} hit(s) → winnings ${gross} − ${FEE_PCT} fee${feeW != null ? ' (' + fmt(feeW) + ')' : ''} = <b>${total}</b> test DOGE</div>`;
     return `<div id="dwreward" style="margin:6px 0"><b style="color:#ffe29a">🏆 Boss defeated! Run #${esc(r.runId)}</b>${rows}
@@ -252,9 +283,9 @@
     const low = st.lowMsg ? `<div id="dwlow" style="color:#ff9e9e;margin:4px 0">${esc(st.lowMsg)} <a href="${FAUCET}" target="_blank" rel="noopener">Faucet</a></div>` : '';
     return `<div style="margin:4px 0"><small>Choose your entry tier:</small><br>` + TIERS.map(t => {
       const a = !(st.hidden || []).some(x => x.index === t.index);
-      return `<button class="tier${sel && t.index === sel.index ? ' sel' : ''}" id="dwtier${t.index}" data-t="${t.index}" ${a ? '' : 'disabled title="' + esc(why(t)) + '"'}><b>${esc(t.name)}</b> · ${esc(t.feeDoge)} DOGE<br>×${t.mult} · win up to ${t.maxNetDoge}<br><span style="color:#a8d4ff">${esc(DIFF_LABEL[Math.min(t.index, 2)])}</span>${a ? '' : '<br><span style="color:#ff9e9e">' + esc(why(t)) + '</span>'}</button>`;
+      return `<button class="tier${sel && t.index === sel.index ? ' sel' : ''}" id="dwtier${t.index}" data-t="${t.index}" ${a ? '' : 'disabled title="' + esc(why(t)) + '"'}><b>${esc(t.name)}</b> · ${esc(t.feeDoge)} DOGE<br>×${t.mult} · win ${tierRange(t).minNet}–${tierRange(t).maxNet}<br><span style="color:#a8d4ff">${esc(DIFF_LABEL[Math.min(t.index, 2)])}</span>${a ? '' : '<br><span style="color:#ff9e9e">' + esc(why(t)) + '</span>'}</button>`;
     }).join('') + `</div>
-<small>Win at ${esc(sel.name)}: ${+(0.5 * sel.mult).toFixed(4)}–${+(2 * sel.mult).toFixed(4)} before the ${FEE_PCT} fee (max ${sel.maxNetDoge} after). Lose: you lose the ${esc(sel.feeDoge)} DOGE entry.</small>${geo}${note}<br>`
+<small>Win at ${esc(sel.name)}: ${tierRange(sel).minNet}–${tierRange(sel).maxNet} ${COIN} after the ${feePct()} fee (${tierRange(sel).minGross}–${tierRange(sel).maxGross} before). A low score can pay back less than the ${esc(sel.feeDoge)} entry. Lose: you lose the entry.</small>${geo}${note}<br>`
       + pay + low
       + (elig && elig.entryLimit ? `<br><small>Entries today: ${elig.entriesToday}/${elig.entryLimit}${selfLim ? ` · your limit ${selfCount()}/${selfLim}` : ''}</small>` : selfLim ? `<br><small>Your limit today: ${selfCount()}/${selfLim}</small>` : '');
   }
@@ -276,8 +307,8 @@
     acct.innerHTML = `<b title="${account}">${short(account)}</b> · ${fmt(bal)} test DOGE` + (extra || '') + ` · <button id="dwdisconnect">Disconnect</button>`;
     if (!busy) await syncPending();
     if (reward) { btns.innerHTML = rewardCard(); return; }
-    if (pendingClaim) { btns.innerHTML = `<div style="color:#ffe29a;margin:6px 0"><b>🏆 Boss defeated! Run #${esc(pendingClaim.run.runId)}</b><br>Reward server unreachable — your win is saved on this page. <small>(No forfeit: retry before the run expires 30 min after entry.)</small></div><button id="dwretry" ${busy ? 'disabled' : ''}>Retry claim</button>`; return; }
-    if (failed) { btns.innerHTML = `<div style="color:#ff9e9e;margin:6px 0"><b>Run #${esc(failed.runId)} ${failed.reason === 'quit' ? 'abandoned' : failed.reason === 'unfinished' ? 'is still unsigned' : 'failed'}.</b><br>Your entry fee${failed.feeWei != null ? ' of ' + fmt(failed.feeWei) + ' test DOGE' : ''} is <b>forfeited to the reward pool</b> — it will not be refunded.<br><small>Sign the transaction below to confirm this on-chain (costs a little gas). You can't start a new game until you sign (or until it auto-expires 30 min after entry).</small></div><button id="dwforfeit" ${busy ? 'disabled' : ''}>Sign forfeit (run #${esc(failed.runId)})</button>`; return; }
+    if (pendingClaim) { btns.innerHTML = `<div style="color:#ffe29a;margin:6px 0"><b>🏆 Boss defeated! Run #${esc(pendingClaim.run.runId)}</b><br>Reward server unreachable — your win is saved on this page. <small>(No forfeit: retry before the run expires ${ttlMin()} min after entry.)</small></div><button id="dwretry" ${busy ? 'disabled' : ''}>Retry claim</button>`; return; }
+    if (failed) { btns.innerHTML = `<div style="color:#ff9e9e;margin:6px 0"><b>Run #${esc(failed.runId)} ${failed.reason === 'quit' ? 'abandoned' : failed.reason === 'unfinished' ? 'is still unsigned' : 'failed'}.</b><br>Your entry fee${failed.feeWei != null ? ' of ' + fmt(failed.feeWei) + ' test DOGE' : ''} is <b>forfeited to the reward pool</b> — it will not be refunded.<br><small>Sign the transaction below to confirm this on-chain (costs a little gas). You can't start a new game until you sign (or until it auto-expires ${ttlMin()} min after entry).</small></div><button id="dwforfeit" ${busy ? 'disabled' : ''}>Sign forfeit (run #${esc(failed.runId)})</button>`; return; }
     if (run) btns.innerHTML = `<small>Run #${esc(run.runId)} paid (${esc(tierByIndex(run.tier || 0).name)} ×${tierByIndex(run.tier || 0).mult}) — beat the boss to win!</small><br><button id="dwquit">Quit run (forfeit fee)</button>`;
     else if (gate) btns.innerHTML = gateCard();
     else { armEligTimer(); if (!elig) elig = { loading: true, at: 0 }; if (elig.loading && !(elig.at) || Date.now() - (elig.at || 0) > 60000) loadElig().then(() => { if (!run && !reward && !failed && !gate) render(); }); btns.innerHTML = tierCard(bal); }
@@ -342,7 +373,7 @@
       run = { runId: BigInt(log.topics[1]).toString(), entryTx: hash, tier: tier.index, feeWei: fee };
       const sc = ls.get(SELF_COUNT); ls.set(SELF_COUNT, { d: today(), n: (sc && sc.d === today() ? sc.n : 0) + 1 }); if (elig) elig.at = 0;
       say(`Paid ✔ <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">entry tx</a> — go, Sheriff!`);
-      ui.className = 'mini'; await render(); window.__game && window.__game.startGame();
+      ui.className = 'mini'; await render(); window.SheriffGame && window.SheriffGame.startGame();
     } catch (e) { await refreshAccount(); say(ownerErr(e) || errText(e), true); }
     busy = false; render();
   }
@@ -359,7 +390,7 @@
       window.SheriffRewards.lastForfeit = { runId: failed.runId, txid: hash, reason: failed.reason };
       say(`Forfeit confirmed on-chain for run #${esc(failed.runId)} — fee added to the pool. <a id="dwftx" href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener">forfeit tx</a>`);
       failed = null;
-    } catch (e) { await refreshAccount(); say(ownerErr(e) || (isUserCancel(e) ? 'Not signed. The run still forfeits automatically after 30 minutes — no refund either way.' : errText(e)), true); }
+    } catch (e) { await refreshAccount(); say(ownerErr(e) || (isUserCancel(e) ? 'Not signed. The run still forfeits automatically ' + ttlMin() + ' minutes after entry — no refund either way.' : errText(e)), true); }
     busy = false; render();
   }
   async function signAccept() {
@@ -381,7 +412,7 @@
   }
   function fail(reason, info) {
     if (!run) return; failed = { runId: run.runId, reason, balls: info && info.balls, tier: run.tier, feeWei: run.feeWei }; run = null; session = null;
-    if (reason !== 'died' && window.__game && window.__game.stop) window.__game.stop(); // a forfeited run must not keep playing
+    const G = window.SheriffGame; if (reason !== 'died' && G && G.stop) G.stop(); // a forfeited run must not keep playing
     ui.className = ''; say(''); render();
   }
   window.addEventListener('beforeunload', e => { if (run) { e.preventDefault(); e.returnValue = 'Leaving forfeits your entry fee.'; } });

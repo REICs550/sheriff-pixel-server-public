@@ -32,8 +32,29 @@ function createRewards(opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
   const now = opts.now || (() => Date.now());
   let st = { used: {}, days: {}, queue: [], paid: [] };
-  if (cfg.statePath && fs.existsSync(cfg.statePath)) st = JSON.parse(fs.readFileSync(cfg.statePath, 'utf8'));
-  const persist = () => { if (cfg.statePath) fs.writeFileSync(cfg.statePath, JSON.stringify(st)); };
+  if (cfg.statePath && fs.existsSync(cfg.statePath)) {
+    try { st = JSON.parse(fs.readFileSync(cfg.statePath, 'utf8')); }
+    catch (e) { const bad = cfg.statePath + '.corrupt-' + Date.now(); fs.renameSync(cfg.statePath, bad); console.error('rewards state unreadable, moved to ' + bad + ' and starting fresh (on-chain run status still blocks double payouts): ' + e.message); }
+  }
+  // Bounded state: drop entries that can no longer matter (expired tokens, long-settled runs, old days, old history).
+  const DAY = 24 * 3600 * 1000; let prunedAt = 0;
+  function prune(force) {
+    const t = now(); if (!force && t - prunedAt < 10 * 60 * 1000) return; prunedAt = t;
+    const drop = (obj, maxAge, at = v => v) => { if (obj) for (const k of Object.keys(obj)) { const a = at(obj[k]); if (typeof a === 'number' && t - a > maxAge) delete obj[k]; } };
+    drop(st.used, cfg.tokenTtlMs + 3600 * 1000);          // a token past its TTL is rejected as expired anyway
+    drop(st.usedRuns, 2 * DAY);                           // runs expire on-chain within runTtl (<= 1 day); chain status blocks re-claims after that
+    drop(st.sessionRuns, 2 * DAY, v => v && v.at);
+    const keepDays = new Set(Array.from({ length: 40 }, (_, i) => new Date(t - i * DAY).toISOString().slice(0, 10)));
+    for (const k of Object.keys(st.days || {})) if (!keepDays.has(k)) delete st.days[k];
+    for (const k of ['arcade', 'paid']) if (Array.isArray(st[k]) && st[k].length > 2000) st[k] = st[k].slice(-2000);
+  }
+  // Atomic write: temp file + fsync + rename, so a crash mid-write can never leave a half-written state file.
+  const persist = () => {
+    if (!cfg.statePath) return; prune();
+    const tmp = cfg.statePath + '.tmp-' + process.pid, fd = fs.openSync(tmp, 'w');
+    try { fs.writeSync(fd, JSON.stringify(st)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, cfg.statePath);
+  };
   const dayKey = () => new Date(now()).toISOString().slice(0, 10);
   const day = () => (st.days[dayKey()] ||= { total: 0, byAddr: {} });
 
@@ -146,10 +167,19 @@ function createRewards(opts = {}) {
     return { ...s, runId: rid, runExpiresAt: r.expiresAt, tier: r.tier };
   }
   // v3: reward only after beating the boss; backend verifies + posts the result, the PLAYER signs acceptReward to get paid.
+  // One resolve per run at a time: concurrent /claim calls for the same run share the first call's result (no double submit,
+  // and a failing duplicate can no longer undo the winner's bookkeeping).
+  const inflight = new Map();
   async function claimArcade(body, arcade) {
-    const { token, score, colors, timeMs, inputLog, balls, completed, bossDefeated, hits } = body || {};
-    const p = verifyToken(token); if (!p.runId) throw err('not_arcade_token');
-    if (st.usedRuns?.[rk(arcade, p.runId)]) throw err('run_settled');
+    const p = verifyToken((body || {}).token); if (!p.runId) throw err('not_arcade_token');
+    const key = rk(arcade, p.runId);
+    if (inflight.has(key)) return inflight.get(key);
+    const job = resolveArcade(body || {}, arcade, p, key); inflight.set(key, job);
+    try { return await job; } finally { inflight.delete(key); }
+  }
+  async function resolveArcade(body, arcade, p, key) {
+    const { score, colors, timeMs, inputLog, balls, completed, bossDefeated, hits } = body;
+    if (st.usedRuns?.[key]) throw err('run_settled');
     if (completed !== true || bossDefeated !== true) throw err('boss_not_defeated'); // reward only for beating the High Noon boss
     if (!Number.isInteger(balls) || balls < 0 || balls > cfg.maxBalls) throw err('implausible_balls');
     if (!Number.isInteger(hits) || hits < 0 || hits > cfg.maxHits) throw err('implausible_damage');
@@ -160,11 +190,12 @@ function createRewards(opts = {}) {
     if (inputLog !== undefined && (!Array.isArray(inputLog) || inputLog.length > 20000)) throw err('bad_input_log');
     if (body.address !== undefined && String(body.address).toLowerCase() !== p.player.toLowerCase()) throw err('run_wrong_player');
     await checkRun(arcade, p.runId, p.player); // re-check on-chain right before resolving
+    if (st.usedRuns?.[key] || st.used[p.sid]) throw err('run_settled'); // re-check after the await
     const timeSec = Math.ceil(timeMs / 1000);
     const d = day(); const addr = p.player;
     if ((d.runsByAddr ||= {})[addr] >= cfg.arcadeRunsPerAddressDaily) throw err('address_daily_cap');
     if ((d.runs || 0) >= cfg.arcadeRunsGlobalDaily) throw err('global_budget_exhausted');
-    (st.usedRuns ||= {})[rk(arcade, p.runId)] = now(); st.used[p.sid] = now(); d.runsByAddr[addr] = (d.runsByAddr[addr] || 0) + 1; d.runs = (d.runs || 0) + 1;
+    (st.usedRuns ||= {})[key] = now(); st.used[p.sid] = now(); d.runsByAddr[addr] = (d.runsByAddr[addr] || 0) + 1; d.runs = (d.runs || 0) + 1;
     const item = { id: p.sid, runId: p.runId, address: addr, colors, timeMs, timeSec, hits, at: now(), balls, status: 'resolving' };
     (st.arcade ||= []).push(item); persist();
     let breakdown; const tier = p.tier || 0;
@@ -172,7 +203,7 @@ function createRewards(opts = {}) {
       if (cfg.tiers && cfg.perPayoutMaxKoinu && koinuOfWei(breakdown.totalWei) > cfg.perPayoutMaxKoinu) throw Object.assign(new Error('over per-payout cap'), { capped: true });
       const r = await arcade.submitResult(p.runId, balls, timeSec, hits); Object.assign(item, { status: 'awaiting_signature', txid: r.txid, url: r.url, tier, rewardWei: r.rewardWei || breakdown.totalWei, houseFeeWei: r.houseFeeWei || breakdown.houseFeeWei });
       d.arcadePaidKoinu = (d.arcadePaidKoinu || 0) + koinuOfWei(item.rewardWei); d.arcadeFeesKoinu = (d.arcadeFeesKoinu || 0) + koinuOfWei(item.houseFeeWei || '0'); }
-    catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[rk(arcade, p.runId)]; delete st.used[p.sid]; d.runsByAddr[addr]--; d.runs--; if (e.capped) { persist(); throw err('over_payout_cap'); } } // chain hiccup: undo everything so the same token can retry
+    catch (e) { item.status = 'failed'; item.error = (e.shortMessage || e.message || '').slice(0, 200); delete st.usedRuns[key]; delete st.used[p.sid]; d.runsByAddr[addr]--; d.runs--; if (e.capped) { persist(); throw err('over_payout_cap'); } } // chain hiccup: undo everything so the same token can retry
     persist();
     return { id: item.id, runId: item.runId, status: item.status, balls, timeSec, hits, tier, address: addr, txid: item.txid, url: item.url,
       houseFeeWei: item.houseFeeWei, houseFeeDoge: item.houseFeeWei ? Number(BigInt(item.houseFeeWei) / 10n ** 12n) / 1e6 : undefined,
@@ -195,7 +226,7 @@ function createRewards(opts = {}) {
   }
   function reject(ids) { const r = st.queue.filter(q => ids.includes(q.id)); r.forEach(i => { const d = st.days[new Date(i.at).toISOString().slice(0,10)]; if (d) { d.total -= i.koinu; d.byAddr[i.address] -= i.koinu; } }); st.queue = st.queue.filter(q => !ids.includes(q.id)); persist(); return r.length; }
   const publicItem = i => ({ id: i.id, status: i.status, amountDoge: i.koinu / KOINU, stars: i.stars, address: i.address, txid: i.txid, url: i.url, error: i.error });
-  return { cfg, newSession, newArcadeSession, eligibility, claimArcade, verifyToken, computeReward, claim, flush, reject, state: () => st, setMode: m => { cfg.mode = m; } };
+  return { cfg, prune: () => prune(true), newSession, newArcadeSession, eligibility, claimArcade, verifyToken, computeReward, claim, flush, reject, state: () => st, setMode: m => { cfg.mode = m; } };
 }
 function err(code) { const e = new Error(code); e.code = code; return e; }
 module.exports = { createRewards };

@@ -41,7 +41,7 @@ const check = (name, ok, info = '') => { results.push([name, ok]); log((ok ? 'PA
   async function openWith(elig, bal = 10n) {
     payload = elig; status = 200; failFetch = false; balHex = '0x' + (bal * 10n ** 18n).toString(16);
     await page.goto(URL + (URL.includes('?') ? '&' : '?') + 'rewards=' + encodeURIComponent(api) + '&t=' + Date.now());
-    await page.waitForFunction(() => window.__game && window.SheriffRewards?.dapp);
+    await page.waitForFunction(() => (window.SheriffGame || window.__game) && window.SheriffRewards?.dapp);
     await page.click('#dwconnect');
     await page.waitForTimeout(2500);
     if (await page.$('#dwgateok')) {

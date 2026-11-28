@@ -1,8 +1,10 @@
+// Needs the debug hooks (window.__game), which published pages no longer have: run against the LOCAL debug build
+// (scripts/build-debug-local.sh, then serve /workspace/sheriff-debug-build on :8790) or set PAGE_URL/PAGE_FILE yourself.
 // LIVE v4 e2e on DogeOS Chikyu TESTNET (test DOGE only): terms/18+ gate, tier picker, Sheriff tier (2 DOGE, x2, harder game),
 // 1% house fee on the win shown + paid on-chain, then a Deputy run that fails (fee stays in the pool, no house fee).
 // Injected EIP-1193 provider backed by .secrets/dogeos-recipient.json (key stays in Node). PAGE_URL defaults to the live page.
 const { chromium } = require('playwright'); const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers');
-const URL = process.env.PAGE_URL || 'https://reics550.github.io/sheriff-pixel/play-dapp.html';
+const URL = process.env.PAGE_URL || 'http://localhost:8790/play-dapp.html';
 const prov = new ethers.JsonRpcProvider('https://rpc.testnet.dogeos.com/');
 const w = new ethers.Wallet(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.secrets', 'dogeos-recipient.json'))).privateKey, prov);
 const log = m => console.log(new Date().toISOString().slice(11, 19), m); const results = [];

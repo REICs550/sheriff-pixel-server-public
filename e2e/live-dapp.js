@@ -1,8 +1,10 @@
+// Needs the debug hooks (window.__game), which published pages no longer have: run against the LOCAL debug build
+// (scripts/build-debug-local.sh, then serve /workspace/sheriff-debug-build on :8790) or set PAGE_URL/PAGE_FILE yourself.
 // LIVE pay-to-play e2e on DogeOS Chikyu TESTNET: headless Chromium + injected EIP-1193 provider backed by the recipient
 // Note: the DogeOS RPC often strips revert reasons on eth_call/estimateGas ("missing revert data"); the page-side block is checked separately.
 // test wallet (.secrets/dogeos-recipient.json; key stays in Node, never in the page). Spends test DOGE only.
 const { chromium } = require('playwright'); const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers');
-const URL = process.env.PAGE_URL || 'https://reics550.github.io/sheriff-pixel/play-dapp.html';
+const URL = process.env.PAGE_URL || 'http://localhost:8790/play-dapp.html';
 const RPC = 'https://rpc.testnet.dogeos.com/'; const prov = new ethers.JsonRpcProvider(RPC);
 const w = new ethers.Wallet(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.secrets', 'dogeos-recipient.json'))).privateKey, prov);
 (async () => {

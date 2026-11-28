@@ -2,6 +2,9 @@ const express = require('express'); const path = require('path'); const fs = req
 const { createRewards } = require('./rewards');
 
 function createApp({ rewards, payer, arcade, geo, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
+  // TRUST_PROXY=1 = trust exactly one proxy hop. Behind the Pinggy tunnel the server's socket peer is the local ssh tunnel and Pinggy
+  // APPENDS the real client IP as the last X-Forwarded-For entry (verified 2026-11-28: a client-sent "8.8.8.8" arrives as "8.8.8.8, <real ip>").
+  // Express then uses that rightmost entry, so client-forged entries are ignored. Do not raise this above 1 unless another trusted hop is added.
   const app = express(); app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false); app.use(express.json({ limit: '256kb' }));
   app.use((req, res, next) => { res.set('Access-Control-Allow-Origin', cors); res.set('Access-Control-Allow-Headers', 'content-type,authorization,x-pinggy-no-screen'); if (req.method === 'OPTIONS') return res.sendStatus(204); next(); });
   // naive per-IP rate limit
@@ -32,7 +35,7 @@ function createApp({ rewards, payer, arcade, geo, network = 'dogecoin-testnet', 
     if (!arcade) return res.json({ ok: true, ...rewards.newSession() });
     try { res.json({ ok: true, ...(await rewards.newArcadeSession(arcade, req.body, { geo: await geoCheck(req) })) }); } catch (e) { fail(res, e); }
   });
-  if (arcade) { const seen = new Set(); const { verifyMessage } = require('ethers'); const op = require('./owner-proof');
+  if (arcade) { const seen = boundedNonceSet(15 * 60 * 1000); /* owner proofs are stale after 5 min, so 15 min of nonces is enough */ const { verifyMessage } = require('ethers'); const op = require('./owner-proof');
     app.post('/verify-owner', async (req, res) => { // optional server-side check of the page's wallet re-verification signature
       const b = req.body || {}; if (!/^\d+$/.test(String(b.runId)) || typeof b.message !== 'string' || typeof b.signature !== 'string') return res.status(400).json({ ok: false, error: 'bad_request' });
       try { res.json(await op.verifyServer(b, { verifyMessage, seen, getPlayer: async id => (await arcade.getRun(id)).player })); }
@@ -81,4 +84,10 @@ if (require.main === module) {
   const tag = net.isTestnet ? 'TESTNET' : 'MAINNET';
   app.listen(port, () => console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=' + arcade.address() + ' geo=' + geo.mode + '/' + geo.lookup : ''} hot wallet=${w.address}`));
 }
-module.exports = { createApp };
+// Replay guard for owner-proof nonces that forgets entries older than maxAgeMs (Map keeps insertion order: oldest first).
+function boundedNonceSet(maxAgeMs, maxSize = 50000) {
+  const m = new Map();
+  return { has: k => m.has(k), get size() { return m.size; },
+    add(k) { const t = Date.now(); m.set(k, t); for (const [x, at] of m) { if (t - at > maxAgeMs || m.size > maxSize) m.delete(x); else break; } } };
+}
+module.exports = { createApp, boundedNonceSet };

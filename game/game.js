@@ -337,7 +337,10 @@ function updateShowdown(dt) {
     if (s.t > 3.2) toEnd();
   }
 }
-function newRound() { const s = sd; s.round++; s.ph = 'wait'; s.t = 0; s.wait = 1.6 + Math.random() * 2.4; s.fake = Math.random() < diff.fakeOut ? s.wait * (0.3 + Math.random() * 0.4) : -1; s.msg = 'READY...'; s.sub = 'Round ' + s.round + '  —  wins: ' + s.pw + '/2'; }
+// Boss duel timing is a FIXED published sequence, identical for every player and every run (no randomness decides a duel):
+// round n waits DRAW_WAITS[n] seconds before DRAW; the decoy line (cosmetic only) shows when FAKE_ROLL[n] < tier fakeOut, at FAKE_AT[n] of the wait.
+const DRAW_WAITS = [2.4, 3.2, 1.9, 2.8, 3.6, 2.1, 3.0, 2.5], FAKE_AT = [0.5, 0.35, 0.6, 0.45, 0.55, 0.4, 0.65, 0.5], FAKE_ROLL = [0.2, 0.7, 0.5, 0.9, 0.1, 0.6, 0.3, 0.8];
+function newRound() { const s = sd; s.round++; s.ph = 'wait'; s.t = 0; const k = (s.round - 1) % DRAW_WAITS.length; s.wait = DRAW_WAITS[k]; s.fake = FAKE_ROLL[k] < diff.fakeOut ? s.wait * FAKE_AT[k] : -1; s.msg = 'READY...'; s.sub = 'Round ' + s.round + '  —  wins: ' + s.pw + '/2'; }
 function roundResult(won, msg, sub) { const s = sd; s.ph = 'result'; s.t = 0; s.won = won; s.msg = msg; s.sub = sub; if (!won) { play('lose', 0.5); player.dizzy = 1.9; shake = 0.3; } }
 function toEnd() {
   state = 'end'; endT = 0;
@@ -612,6 +615,10 @@ function frame(now) {
   draw();
 }
 requestAnimationFrame(frame);
+// Production API: only what the pay-to-play client needs (start a paid run, stop a forfeited one, read the state).
+window.SheriffGame = Object.freeze({ get state() { return state; }, startGame() { startGame(); }, stop() { state = 'title'; setPaused(false); setMusic(false); } });
+/*@DEBUG_HOOKS_START: local test builds only (SHERIFF_DEBUG=1). scripts/strip_debug.py removes this block from every published build. */
 window.__game = { get state() { return state; }, get paused() { return paused; }, get musicOn() { return AC ? !!musicSrc : !!music && !music.paused; }, get audio() { return AC ? 'webaudio:' + AC.state : snd ? 'html' : 'none'; }, get player() { return player; }, get saved() { return saved; }, get hearts() { return hearts; }, get jars() { return jarsFreed; }, get sd() { return sd; }, get diff() { return diff; }, startGame, press, release,
   debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, stop() { state = 'title'; setPaused(false); setMusic(false); }, debugFinish() { toEnd(); }, debugBeatBoss() { startShowdown(); sd.pw = 2; sd.ph = 'win'; toEnd(); }, debugHit() { player.inv = 0; damage(0); }, get hits() { return hits; }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };
+/*@DEBUG_HOOKS_END*/
 })();

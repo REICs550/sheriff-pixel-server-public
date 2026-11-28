@@ -3,7 +3,7 @@ const { chromium, devices } = require('playwright'); const URL = 'https://reics5
 (async () => { const b = await chromium.launch(); let ok = true;
   let p = await b.newPage(); await p.goto(URL); await p.waitForTimeout(1500); await p.click('#dwconnect'); await p.waitForTimeout(500);
   let t = await p.textContent('#dwbtns'); console.log('desktop no wallet:', t); ok &&= /No wallet found/.test(t);
-  await p.keyboard.press('Space'); await p.waitForTimeout(500); console.log('game state w/o pay:', await p.evaluate(() => window.__game.state)); ok &&= (await p.evaluate(() => window.__game.state)) === 'title';
+  await p.keyboard.press('Space'); await p.waitForTimeout(500); console.log('game state w/o pay:', await p.evaluate(() => (window.SheriffGame || window.__game).state)); ok &&= (await p.evaluate(() => (window.SheriffGame || window.__game).state)) === 'title';
   const m = await b.newContext({ ...devices['iPhone 13'] }); p = await m.newPage(); await p.goto(URL); await p.waitForTimeout(1500);
   t = await p.textContent('#dwbtns'); console.log('mobile no wallet:', t); ok &&= /in-app browser/.test(t);
   p = await b.newPage(); await p.addInitScript(() => { window.ethereum = { on() {}, request: async ({ method, params }) => {

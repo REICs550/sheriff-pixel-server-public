@@ -1,8 +1,10 @@
+// Needs the debug hooks (window.__game), which published pages no longer have: run against the LOCAL debug build
+// (scripts/build-debug-local.sh, then serve /workspace/sheriff-debug-build on :8790) or set PAGE_URL/PAGE_FILE yourself.
 // Full headless QA of play-dapp.html (desktop + mobile). Spends NO test DOGE: wallet is simulated in Node
 // (key from .secrets, never printed); eth_sendTransaction is faked, contract reads hit the real testnet unless a scenario overrides them.
 // /quote, /verify-owner, rewards-api.json and the DogeOS SDK are real (live Pinggy API); /session and /claim are mocked per scenario.
 const { chromium, devices } = require('playwright'); const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers');
-const PAGE = process.env.PAGE_FILE || '/workspace/sheriff-pixel-pages/play-dapp.html', URL = 'https://reics550.github.io/sheriff-pixel/play-dapp.html';
+const PAGE = process.env.PAGE_FILE || '/workspace/sheriff-debug-build/play-dapp.html', URL = 'https://reics550.github.io/sheriff-pixel/play-dapp.html';
 const prov = new ethers.JsonRpcProvider('https://rpc.testnet.dogeos.com/');
 const w = new ethers.Wallet(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.secrets', 'dogeos-recipient.json'))).privateKey);
 const ARC = '0x5f8660474854ac0113ca7efa9f279f0f6c6904a4', RUN_STARTED = '0x8279b986fcf73126dd2ae7f66849bf28a0a143831f7509ef40dbfb9e345defc0';
@@ -89,9 +91,11 @@ const consoleOk = (name, t) => { // relay.mydoge.com/v1/auth/session 401 = DogeO
     t.st.switchOk = true; await t.p.click('#dwswitch'); await t.p.waitForSelector('#dwpay', { timeout: 15000 }).catch(() => {});
     ok('Switch to DogeOS button -> Pay button', !!(await t.p.$('#dwpay'))); await t.b.close(); }
   // 5. insufficient balance
-  { const t = await open({ balance: 10n ** 17n, pending: pendingWord(0, 0, 0, 0, 0, 0, false) }); await connect(t);
-    ok('low balance hint shown', /Balance too low/.test(await t.btns()), await t.btns());
-    await t.p.click('#dwpay'); await t.idle(); ok('pay with low balance blocked before any signature/tx', t.sent.length === 0 && /Not enough test DOGE/.test(await t.msg()), await t.msg()); await t.b.close(); }
+  { const t = await open({ balance: 10n ** 17n, pending: pendingWord(0, 0, 0, 0, 0, 0, false) }); await t.p.click('#dwconnect');
+    // since e7bdb16 a too-low balance hides Pay and explains why (picker-states.js covers the copy in detail)
+    await t.p.waitForFunction(() => /Your wallet has [\d.]+ test DOGE/.test(document.getElementById('dw').innerText), null, { timeout: 20000 }).catch(() => {}); await t.idle();
+    const txt = await t.p.evaluate(() => document.getElementById('dw').innerText);
+    ok('low balance hint shown, no Pay button, nothing signed', /Your wallet has [\d.]+ test DOGE/.test(txt) && !(await t.p.$('#dwpay')) && t.sent.length === 0, txt.slice(0, 200)); await t.b.close(); }
   // 6. entry tx rejected in wallet (after owner check)
   { const t = await open({ sendReject: true, pending: pendingWord(0, 0, 0, 0, 0, 0, false) }); await connect(t); await t.p.click('#dwpay'); await t.idle();
     ok('entry tx rejected -> "no DOGE spent", Pay still available', /rejected.*no DOGE/i.test(await t.msg()) && !!(await t.p.$('#dwpay')), await t.msg()); await t.b.close(); }

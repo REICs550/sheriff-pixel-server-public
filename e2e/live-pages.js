@@ -1,6 +1,8 @@
+// Needs the debug hooks (window.__game), which published pages no longer have: run against the LOCAL debug build
+// (scripts/build-debug-local.sh, then serve /workspace/sheriff-debug-build on :8790) or set PAGE_URL/PAGE_FILE yourself.
 // LIVE end-to-end against the public GitHub Pages tester + tunnel backend. Spends real TESTNET DOGE via RewardPool.
 const { chromium } = require('playwright'); const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers');
-const URL = process.env.PAGE_URL || 'https://reics550.github.io/sheriff-pixel/play-rewards.html';
+const URL = process.env.PAGE_URL || 'http://localhost:8790/play-rewards.html';
 const to = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.secrets', 'dogeos-recipient.json'))).address;
 (async () => {
   const b = await chromium.launch(); const p = await b.newPage(); let ok = false;

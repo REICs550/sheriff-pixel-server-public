@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const KOINU = 1e8;
-const TERMS_VERSION = '2026-11-26'; // bump when terms.html changes materially: players must re-accept
+const TERMS_VERSION = '2026-11-28'; // bump when terms.html changes materially: players must re-accept
 const SECRETS = process.env.SECRETS_DIR || path.join(__dirname, '..', '.secrets');
 const TESTNET_WALLET_FILE = path.resolve(path.join(SECRETS, 'dogeos-wallet.json'));
 
@@ -250,16 +250,24 @@ function forPage(net = loadNetwork()) {
     tiers: publicTiers(net),
     houseFeeBps: net.houseFeeBps,
     termsVersion: TERMS_VERSION,
+    formula: formulaOf(net),
   };
+}
+
+/** Reward formula shown to players (must match the deployed contract; the page re-reads cfg() on-chain and prefers it). */
+function formulaOf(net = loadNetwork()) {
+  return { baseDoge: net.baseRewardDoge, perOrbDoge: net.perOrbDoge, maxTimeBonusDoge: net.maxTimeBonusDoge, hitPenaltyDoge: net.hitPenaltyDoge,
+    capDoge: net.rewardCapDoge, parTime: net.parTime, zeroTime: net.zeroTime, minTime: net.minTime, runTtl: net.runTtl, maxOrbs: net.maxOrbs, maxHits: net.maxHits };
 }
 
 /** Tiers the page may offer (index <= maxTier), with max payouts derived from the reward cap. */
 function publicTiers(net = loadNetwork()) {
   if (!Array.isArray(net.tiers)) return [];
-  const cap = Number(net.rewardCapDoge || 0), bps = Number(net.houseFeeBps || 0), max = isFilled(net.maxTier) ? Number(net.maxTier) : net.tiers.length - 1;
+  const cap = Number(net.rewardCapDoge || 0), base = Number(net.baseRewardDoge || 0), bps = Number(net.houseFeeBps || 0), max = isFilled(net.maxTier) ? Number(net.maxTier) : net.tiers.length - 1;
   return net.tiers.map((t, i) => {
-    const maxGross = +(cap * t.mult).toFixed(8);
+    const maxGross = +(cap * t.mult).toFixed(8), minGross = +(base * t.mult).toFixed(8);
     return { index: i, name: t.name, feeDoge: String(t.feeDoge), mult: t.mult, maxGrossDoge: maxGross, maxNetDoge: +(maxGross * (1 - bps / 10000)).toFixed(8),
+      minGrossDoge: minGross, minNetDoge: +(minGross * (1 - bps / 10000)).toFixed(8),
       difficulty: { enemySpeed: t.enemySpeed || 1, aggro: t.aggro || 1, drawWindow: t.drawWindow || 1, fakeOut: t.fakeOut == null ? 0.65 : t.fakeOut }, offered: i <= max };
   });
 }
@@ -285,5 +293,5 @@ function stateFileName(backend, net = loadNetwork()) {
 module.exports = {
   PROFILES, TESTNET_WALLET_FILE, REQUIRED_MAINNET, KOINU,
   loadNetwork, applyEnv, walletPath, assertNetworkReady, missingMainnetFields,
-  forPage, rewardsOpts, stateFileName, isFilled, dogeToKoinu, publicTiers, TERMS_VERSION,
+  forPage, formulaOf, rewardsOpts, stateFileName, isFilled, dogeToKoinu, publicTiers, TERMS_VERSION,
 };

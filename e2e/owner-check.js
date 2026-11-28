@@ -26,7 +26,7 @@ async function scenario(name, { sign, runId, flow }, expect) {
     }
   });
   await p.addInitScript(() => { window.ethereum = { on() {}, removeListener() {}, request: async ({ method, params }) => { const r = await window.__ethReq(method, params || []); if (r && r.__err) { const e = new Error(r.__err.message); e.code = r.__err.code; throw e; } return r; } }; });
-  await p.goto(URL + '?t=' + Date.now()); await p.waitForFunction(() => window.__game && window.SheriffRewards?.dapp); await p.waitForTimeout(1500);
+  await p.goto(URL + '?t=' + Date.now()); await p.waitForFunction(() => (window.SheriffGame || window.__game) && window.SheriffRewards?.dapp); await p.waitForTimeout(1500);
   if (await p.$('#dwconnect')) await p.click('#dwconnect'); await p.waitForSelector('#dwpay', { timeout: 20000 });
   const step = async fn => { await p.evaluate(fn); await p.waitForFunction(() => !document.querySelector('#dwc button:disabled'), null, { timeout: 60000 }).catch(() => {}); await p.waitForTimeout(800); };
   if (flow === 'enter') await step(() => window.SheriffRewards.pay());

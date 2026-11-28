@@ -104,9 +104,11 @@ test('mainnet ready check requires a prize wallet path that is not the testnet h
 });
 
 test('testnet page export matches the values the live dApp already uses', () => {
-  const { tiers, houseFeeBps, termsVersion, ...p } = withEnv({ NETWORK: 'testnet', DOGEOS_RPC_URL: undefined, DOGEOS_CLIENT_ID: undefined, ARCADE_ADDRESS: undefined }, () => n.forPage());
+  const { tiers, houseFeeBps, termsVersion, formula, ...p } = withEnv({ NETWORK: 'testnet', DOGEOS_RPC_URL: undefined, DOGEOS_CLIENT_ID: undefined, ARCADE_ADDRESS: undefined }, () => n.forPage());
   assert.deepEqual(tiers.map(t => [t.name, t.feeDoge, t.mult, t.maxGrossDoge, t.maxNetDoge, t.offered]),
     [['Deputy', '1', 1, 2, 1.98, true], ['Sheriff', '2', 2, 4, 3.96, true], ['Marshal', '5', 5, 10, 9.9, true]]);
+  assert.deepEqual(tiers.map(t => [t.minGrossDoge, t.minNetDoge]), [[0.5, 0.495], [1, 0.99], [2.5, 2.475]]); // a low win can pay less than the entry
+  assert.deepEqual(formula, { baseDoge: '0.5', perOrbDoge: '0.03', maxTimeBonusDoge: '0.6', hitPenaltyDoge: '0.2', capDoge: '2', parTime: 120, zeroTime: 300, minTime: 60, runTtl: 1800, maxOrbs: 30, maxHits: 2 });
   assert.equal(houseFeeBps, 100); assert.equal(termsVersion, n.TERMS_VERSION);
   assert.deepEqual(p, {
     id: 'testnet', name: 'dogeos-chikyu-testnet', label: 'DogeOS Chikyu Testnet',
