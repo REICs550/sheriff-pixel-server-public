@@ -19,7 +19,9 @@ test('default NETWORK is testnet with current live Chikyu values', () => {
   assert.equal(net.explorer, 'https://blockscout.testnet.dogeos.com');
   assert.equal(net.altExplorer, 'https://dogeos-testnet.l2scan.co');
   assert.equal(net.faucet, 'https://faucet.testnet.dogeos.com');
-  assert.equal(net.arcadeAddress, '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a');
+  assert.equal(net.arcadeAddress, '0x861051870A41d444831E3964a51B7e6b573E29E0'); assert.equal(net.arcadeVersion, 5);
+  assert.equal(net.previousArcadeAddress, '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a');
+  assert.equal(net.feeRecipient, '0x5496e08d5e1DccC38Bcb67356aE46299Ab008DD6'); assert.equal(net.resolverAddress, '0x9A09a665582b690481a149D99335eD350126aB09');
   assert.equal(net.rewardPoolAddress, '0x18518D55E095D2A57E32a9cAC799a57cd0367EB1');
   assert.equal(net.prizeWalletAddress, '0x443d46F05622590890b89866817B10Db6d233a2E');
   assert.equal(net.dogeosClientId, '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ');
@@ -78,6 +80,8 @@ test('mainnet ready check requires a prize wallet path that is not the testnet h
     ARCADE_MAX_TIER: '0',
     FEE_RECIPIENT: '0x3333333333333333333333333333333333333333',
     ARCADE_ENTRIES_PER_ADDRESS_DAILY: '5',
+    ARCADE_OWNER_ADDRESS: '0x4444444444444444444444444444444444444444', PAUSE_GUARDIAN_ADDRESS: '0x5555555555555555555555555555555555555555',
+    RESOLVER_ADDRESS: '0x6666666666666666666666666666666666666666', VOUCHER_SIGNER_ADDRESS: '0x7777777777777777777777777777777777777777', DAILY_CAP_DOGE: '20',
   };
   withEnv({ ...filled, DOGEOS_MAINNET_WALLET_FILE: undefined, PRIZE_WALLET_FILE: undefined }, () => {
     assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /PRIZE_WALLET_FILE|DOGEOS_MAINNET_WALLET_FILE/);
@@ -90,14 +94,23 @@ test('mainnet ready check requires a prize wallet path that is not the testnet h
   const wallet = ethers.Wallet.createRandom();
   fs.writeFileSync(wp, JSON.stringify({ address: wallet.address, privateKey: wallet.privateKey, chainId: 999999 }));
   try {
-    withEnv({ ...filled, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp }, () => {
+    const rk = ethers.Wallet.createRandom(), vk = ethers.Wallet.createRandom(); const rf = path.join(dir, 'res.json'), vf = path.join(dir, 'vou.json');
+    fs.writeFileSync(rf, JSON.stringify({ address: rk.address, privateKey: rk.privateKey })); fs.writeFileSync(vf, JSON.stringify({ address: vk.address, privateKey: vk.privateKey }));
+    const keys = { RESOLVER_KEY_FILE: rf, VOUCHER_KEY_FILE: vf, RESOLVER_ADDRESS: rk.address, VOUCHER_SIGNER_ADDRESS: vk.address };
+    // v5 role keys: required, separate, never a testnet key file or a testnet role address
+    withEnv({ ...filled, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp }, () => assert.throws(() => n.assertNetworkReady(n.loadNetwork()), /RESOLVER_KEY_FILE/));
+    withEnv({ ...filled, ...keys, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp, RESOLVER_KEY_FILE: n.TESTNET_RESOLVER_FILE }, () => assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /reuses a testnet key file/));
+    withEnv({ ...filled, ...keys, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp, VOUCHER_KEY_FILE: rf }, () => assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /must be separate/));
+    withEnv({ ...filled, ...keys, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp, PAUSE_GUARDIAN_ADDRESS: n.PROFILES.testnet.pauseGuardianAddress }, () => assert.throws(() => n.assertNetworkReady(n.loadNetwork(), { requireWalletFile: false }), /reuses a testnet address/));
+    withEnv({ ...filled, ...keys, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp, RESOLVER_ADDRESS: vk.address }, () => assert.throws(() => n.assertNetworkReady(n.loadNetwork()), /does not match/));
+    withEnv({ ...filled, ...keys, PRIZE_WALLET_ADDRESS: wallet.address, PRIZE_WALLET_FILE: wp }, () => {
       const net = n.assertNetworkReady(n.loadNetwork());
       assert.equal(net.chainId, 999999);
       assert.equal(net.chainIdHex, '0x' + (999999).toString(16));
     });
     // address in file must not be the testnet hot wallet
     fs.writeFileSync(wp, JSON.stringify({ address: n.PROFILES.testnet.prizeWalletAddress, privateKey: '0x00', chainId: 999999 }));
-    withEnv({ ...filled, PRIZE_WALLET_FILE: wp }, () => {
+    withEnv({ ...filled, ...keys, PRIZE_WALLET_FILE: wp }, () => {
       assert.throws(() => n.assertNetworkReady(n.loadNetwork()), /testnet hot wallet/);
     });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -108,14 +121,14 @@ test('testnet page export matches the values the live dApp already uses', () => 
   assert.deepEqual(tiers.map(t => [t.name, t.feeDoge, t.mult, t.maxGrossDoge, t.maxNetDoge, t.offered]),
     [['Deputy', '1', 1, 2, 1.98, true], ['Sheriff', '2', 2, 4, 3.96, true], ['Marshal', '5', 5, 10, 9.9, true]]);
   assert.deepEqual(tiers.map(t => [t.minGrossDoge, t.minNetDoge]), [[0.5, 0.495], [1, 0.99], [2.5, 2.475]]); // a low win can pay less than the entry
-  assert.deepEqual(formula, { baseDoge: '0.5', perOrbDoge: '0.03', maxTimeBonusDoge: '0.6', hitPenaltyDoge: '0.2', capDoge: '2', parTime: 120, zeroTime: 300, minTime: 60, runTtl: 1800, maxOrbs: 30, maxHits: 2 });
+  assert.deepEqual(formula, { baseDoge: '0.5', perOrbDoge: '0.03', maxTimeBonusDoge: '0.6', hitPenaltyDoge: '0.2', capDoge: '2', parTime: 120, zeroTime: 300, minTime: 60, runTtl: 1800, maxOrbs: 30, maxHits: 2, settleDelay: 86400, refundGrace: 259200, dailyCapDoge: '20' });
   assert.equal(houseFeeBps, 100); assert.equal(termsVersion, n.TERMS_VERSION);
   assert.deepEqual(p, {
     id: 'testnet', name: 'dogeos-chikyu-testnet', label: 'DogeOS Chikyu Testnet',
     chainId: 6281971, chainIdHex: '0x5fdaf3', chainName: 'DogeOS Chikyu Testnet',
     rpcUrl: 'https://rpc.testnet.dogeos.com/', explorer: 'https://blockscout.testnet.dogeos.com',
     altExplorer: 'https://dogeos-testnet.l2scan.co', faucet: 'https://faucet.testnet.dogeos.com',
-    arcadeAddress: '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a',
+    arcadeAddress: '0x861051870A41d444831E3964a51B7e6b573E29E0', arcadeVersion: 5,
     dogeosClientId: '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ',
     isTestnet: true,
   });

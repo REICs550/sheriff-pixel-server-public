@@ -7,9 +7,14 @@ const fs = require('fs');
 const path = require('path');
 
 const KOINU = 1e8;
-const TERMS_VERSION = '2026-11-28'; // bump when terms.html changes materially: players must re-accept
+const TERMS_VERSION = '2026-11-28b'; // b = v5 contract (entry pass, settle, refund of unresolved runs, daily cap, timelock) // bump when terms.html changes materially: players must re-accept
 const SECRETS = process.env.SECRETS_DIR || path.join(__dirname, '..', '.secrets');
 const TESTNET_WALLET_FILE = path.resolve(path.join(SECRETS, 'dogeos-wallet.json'));
+// v5 hot keys (testnet). Each role has its own key; mainnet must use different files (see assertNetworkReady).
+const TESTNET_RESOLVER_FILE = path.resolve(path.join(SECRETS, 'dogeos-v5-resolver.json'));
+const TESTNET_VOUCHER_FILE = path.resolve(path.join(SECRETS, 'dogeos-v5-voucher.json'));
+const TESTNET_KEY_FILES = [TESTNET_WALLET_FILE, TESTNET_RESOLVER_FILE, TESTNET_VOUCHER_FILE,
+  ...['dogeos-v5-owner.json', 'dogeos-v5-guardian.json', 'dogeos-v5-fees.json', 'dogeos-recipient.json'].map(f => path.resolve(path.join(SECRETS, f)))];
 
 // Public, already-shipped testnet values. Do not change these defaults: a testnet
 // rebuild must stay functionally identical to the live Chikyu site.
@@ -24,7 +29,15 @@ const PROFILES = {
     explorer: 'https://blockscout.testnet.dogeos.com',
     altExplorer: 'https://dogeos-testnet.l2scan.co',
     faucet: 'https://faucet.testnet.dogeos.com',
-    arcadeAddress: '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a', // v4 (tiers + 1% fee). v3 0x5F86…04A4 paused + drained
+    arcadeAddress: '0x861051870A41d444831E3964a51B7e6b573E29E0', // v5 (2026-11-28: split roles, vouchers, daily cap, timelock)
+    arcadeVersion: 5,
+    previousArcadeAddress: '0xf24E5251ad3DcB4bB66C1d669d9c6E5191CFE49a', // v4, paused + drained into v5. v3 0x5F86…04A4 paused + drained
+    // v5 role addresses (public). Keys live in .secrets/dogeos-v5-*.json (mode 600, never printed).
+    ownerAddress: '0xd36D70C0FACE3657417154bFE80139D8c9885a6E', // box key for now; hand off to a hardware wallet / Safe before mainnet
+    resolverAddress: '0x9A09a665582b690481a149D99335eD350126aB09',
+    voucherSignerAddress: '0xAa1F183ED17b102D5947197AC19d90f06e1E03B1',
+    pauseGuardianAddress: '0x92d2670f3adC230C4037b576B1E680a4A71C0866',
+    dailyCapDoge: '20', timelockDelaySec: 3600, settleDelay: 86400, refundGrace: 259200,
     rewardPoolAddress: '0x18518D55E095D2A57E32a9cAC799a57cd0367EB1',
     prizeWalletAddress: '0x443d46F05622590890b89866817B10Db6d233a2E',
     dogeosClientId: '7Nr07afT6bwKEdGR39mfz5YN7UH2d7TEPsam10cgG23V6yxmcFrQCHLd6lvTrSWNoO6xqenWL70NuRPjl6hLUTDJ',
@@ -49,7 +62,7 @@ const PROFILES = {
     ],
     maxTier: 2, // responsible-play cap: highest tier index offered (env ARCADE_MAX_TIER)
     houseFeeBps: 100, // 1% fee on winnings (env HOUSE_FEE_BPS); contract ceiling 5%
-    feeRecipient: '0x443d46F05622590890b89866817B10Db6d233a2E', // testnet: the hot wallet (env FEE_RECIPIENT)
+    feeRecipient: '0x5496e08d5e1DccC38Bcb67356aE46299Ab008DD6', // v5: separate fee wallet (v4 used the hot wallet) (env FEE_RECIPIENT)
     arcadeEntriesPerAddressDaily: 20, // responsible-play daily entry limit per wallet; 0 = off (env ARCADE_ENTRIES_PER_ADDRESS_DAILY)
     geoMode: 'monitor', // off | monitor | enforce (env GEO_MODE). Testnet: report only (test DOGE has no value).
     geoLookup: 'ipwho', // none | ipwho (env GEO_LOOKUP): free keyless HTTPS IP lookup, used only if no country header is present
@@ -70,7 +83,11 @@ const PROFILES = {
     explorer: null, // TBD
     altExplorer: null, // TBD
     faucet: null,
-    arcadeAddress: null, // TBD: deploy a new SheriffArcade; never reuse the testnet contract
+    arcadeAddress: null, // TBD: deploy a new SheriffArcadeV5; never reuse the testnet contract
+    arcadeVersion: 5,
+    ownerAddress: null, // TBD: hardware wallet or Safe — never a box key
+    resolverAddress: null, voucherSignerAddress: null, pauseGuardianAddress: null, // TBD: new mainnet-only keys
+    dailyCapDoge: null, timelockDelaySec: 86400, settleDelay: 86400, refundGrace: 259200,
     rewardPoolAddress: null, // TBD: only if the RewardPool path is used
     prizeWalletAddress: null, // TBD: NEW mainnet prize wallet; never the testnet hot wallet
     dogeosClientId: null, // TBD: a production DogeOS client id (do not reuse testnet if the console issues a new one)
@@ -107,6 +124,7 @@ const REQUIRED_MAINNET = [
   'dogeosClientId', 'entryFeeDoge', 'rewardCapDoge', 'perPayoutMaxDoge',
   'perAddressDailyDoge', 'globalDailyDoge', 'arcadeRunsPerAddressDaily', 'arcadeRunsGlobalDaily',
   'tiers', 'maxTier', 'feeRecipient', 'arcadeEntriesPerAddressDaily',
+  'ownerAddress', 'resolverAddress', 'voucherSignerAddress', 'pauseGuardianAddress', 'dailyCapDoge',
 ];
 
 const isFilled = v => v !== null && v !== undefined && String(v).trim() !== '' && !/^(tbd|todo|placeholder)$/i.test(String(v).trim());
@@ -129,8 +147,13 @@ function applyEnv(p) {
   out.explorer = env('DOGEOS_EXPLORER', out.explorer);
   if (process.env.DOGEOS_ALT_EXPLORER) out.altExplorer = process.env.DOGEOS_ALT_EXPLORER;
   out.arcadeAddress = env('ARCADE_ADDRESS', out.arcadeAddress);
+  if (process.env.ARCADE_VERSION) out.arcadeVersion = Number(process.env.ARCADE_VERSION);
+  if (![4, 5].includes(Number(out.arcadeVersion || 4))) throw new Error('invalid ARCADE_VERSION (4|5)');
   out.rewardPoolAddress = env('REWARD_POOL_ADDRESS', out.rewardPoolAddress);
   out.prizeWalletAddress = env('PRIZE_WALLET_ADDRESS', out.prizeWalletAddress);
+  out.ownerAddress = env('ARCADE_OWNER_ADDRESS', out.ownerAddress); out.resolverAddress = env('RESOLVER_ADDRESS', out.resolverAddress);
+  out.voucherSignerAddress = env('VOUCHER_SIGNER_ADDRESS', out.voucherSignerAddress); out.pauseGuardianAddress = env('PAUSE_GUARDIAN_ADDRESS', out.pauseGuardianAddress);
+  out.dailyCapDoge = env('DAILY_CAP_DOGE', out.dailyCapDoge);
   out.dogeosClientId = env('DOGEOS_CLIENT_ID', out.dogeosClientId);
   if (process.env.DOGEOS_CHAIN_ID) {
     const id = Number(process.env.DOGEOS_CHAIN_ID);
@@ -183,6 +206,16 @@ function walletPath(net = loadNetwork()) {
   return p ? path.resolve(p) : null;
 }
 
+/** v5 resolver (posts results) and voucher-signer key files. Testnet has defaults; mainnet must set RESOLVER_KEY_FILE / VOUCHER_KEY_FILE. */
+function resolverKeyPath(net = loadNetwork()) {
+  if (net.id === 'testnet') return path.resolve(env('RESOLVER_KEY_FILE', TESTNET_RESOLVER_FILE));
+  const p = env('RESOLVER_KEY_FILE', null); return p ? path.resolve(p) : null;
+}
+function voucherKeyPath(net = loadNetwork()) {
+  if (net.id === 'testnet') return path.resolve(env('VOUCHER_KEY_FILE', TESTNET_VOUCHER_FILE));
+  const p = env('VOUCHER_KEY_FILE', null); return p ? path.resolve(p) : null;
+}
+
 function real(p) {
   try { return fs.realpathSync(p); } catch { return path.resolve(p); }
 }
@@ -212,6 +245,25 @@ function assertNetworkReady(net = loadNetwork(), opts = {}) {
   }
   if (real(wp) === real(TESTNET_WALLET_FILE)) {
     throw new Error('refusing to start in mainnet mode: prize wallet path reuses the testnet hot wallet; provide a separate mainnet key');
+  }
+  // v5 role keys: must be set, distinct from each other, and never a testnet key file or a testnet role address
+  if (Number(net.arcadeVersion) === 5) {
+    const testAddrs = [PROFILES.testnet.prizeWalletAddress, PROFILES.testnet.resolverAddress, PROFILES.testnet.voucherSignerAddress, PROFILES.testnet.pauseGuardianAddress,
+      PROFILES.testnet.ownerAddress, PROFILES.testnet.feeRecipient].map(a => String(a).toLowerCase());
+    for (const k of ['ownerAddress', 'resolverAddress', 'voucherSignerAddress', 'pauseGuardianAddress', 'feeRecipient'])
+      if (testAddrs.includes(String(net[k]).toLowerCase())) throw new Error('refusing to start in mainnet mode: ' + k + ' reuses a testnet address');
+    const files = { resolver: resolverKeyPath(net), voucher: voucherKeyPath(net) };
+    for (const [role, f] of Object.entries(files)) {
+      if (!f) throw new Error('refusing to start in mainnet mode: set ' + role.toUpperCase() + '_KEY_FILE (see MAINNET.md)');
+      if (TESTNET_KEY_FILES.map(real).includes(real(f))) throw new Error('refusing to start in mainnet mode: ' + role + ' key reuses a testnet key file');
+    }
+    if (real(files.resolver) === real(files.voucher) || real(files.resolver) === real(wp)) throw new Error('refusing to start in mainnet mode: resolver, voucher and prize keys must be separate');
+    if (requireWalletFile) for (const [role, f] of Object.entries(files)) {
+      if (!fs.existsSync(f)) throw new Error('refusing to start in mainnet mode: ' + role + ' key file missing: ' + f);
+      const a = String(JSON.parse(fs.readFileSync(f, 'utf8')).address || '').toLowerCase();
+      const want = String(net[role === 'resolver' ? 'resolverAddress' : 'voucherSignerAddress']).toLowerCase();
+      if (a && a !== want) throw new Error('refusing to start in mainnet mode: ' + role + ' key file address does not match the configured ' + role + ' address');
+    }
   }
   if (requireWalletFile) {
     if (!fs.existsSync(wp)) throw new Error('refusing to start in mainnet mode: prize wallet key file missing: ' + wp);
@@ -245,6 +297,7 @@ function forPage(net = loadNetwork()) {
     altExplorer: net.altExplorer,
     faucet: net.faucet,
     arcadeAddress: net.arcadeAddress,
+    arcadeVersion: Number(net.arcadeVersion || 4),
     dogeosClientId: net.dogeosClientId,
     isTestnet: !!net.isTestnet,
     tiers: publicTiers(net),
@@ -257,7 +310,8 @@ function forPage(net = loadNetwork()) {
 /** Reward formula shown to players (must match the deployed contract; the page re-reads cfg() on-chain and prefers it). */
 function formulaOf(net = loadNetwork()) {
   return { baseDoge: net.baseRewardDoge, perOrbDoge: net.perOrbDoge, maxTimeBonusDoge: net.maxTimeBonusDoge, hitPenaltyDoge: net.hitPenaltyDoge,
-    capDoge: net.rewardCapDoge, parTime: net.parTime, zeroTime: net.zeroTime, minTime: net.minTime, runTtl: net.runTtl, maxOrbs: net.maxOrbs, maxHits: net.maxHits };
+    capDoge: net.rewardCapDoge, parTime: net.parTime, zeroTime: net.zeroTime, minTime: net.minTime, runTtl: net.runTtl, maxOrbs: net.maxOrbs, maxHits: net.maxHits,
+    ...(Number(net.arcadeVersion) === 5 ? { settleDelay: net.settleDelay, refundGrace: net.refundGrace, dailyCapDoge: net.dailyCapDoge } : {}) };
 }
 
 /** Tiers the page may offer (index <= maxTier), with max payouts derived from the reward cap. */
@@ -291,7 +345,7 @@ function stateFileName(backend, net = loadNetwork()) {
 }
 
 module.exports = {
-  PROFILES, TESTNET_WALLET_FILE, REQUIRED_MAINNET, KOINU,
-  loadNetwork, applyEnv, walletPath, assertNetworkReady, missingMainnetFields,
+  PROFILES, TESTNET_WALLET_FILE, TESTNET_RESOLVER_FILE, TESTNET_VOUCHER_FILE, REQUIRED_MAINNET, KOINU,
+  loadNetwork, applyEnv, walletPath, resolverKeyPath, voucherKeyPath, assertNetworkReady, missingMainnetFields,
   forPage, formulaOf, rewardsOpts, stateFileName, isFilled, dogeToKoinu, publicTiers, TERMS_VERSION,
 };

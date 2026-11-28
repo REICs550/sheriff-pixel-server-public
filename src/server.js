@@ -1,7 +1,7 @@
 const express = require('express'); const path = require('path'); const fs = require('fs');
 const { createRewards } = require('./rewards');
 
-function createApp({ rewards, payer, arcade, geo, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
+function createApp({ rewards, payer, arcade, geo, voucher, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGIN || '*' } = {}) {
   // TRUST_PROXY=1 = trust exactly one proxy hop. Behind the Pinggy tunnel the server's socket peer is the local ssh tunnel and Pinggy
   // APPENDS the real client IP as the last X-Forwarded-For entry (verified 2026-11-28: a client-sent "8.8.8.8" arrives as "8.8.8.8, <real ip>").
   // Express then uses that rightmost entry, so client-forged entries are ignored. Do not raise this above 1 unless another trusted hop is added.
@@ -11,7 +11,7 @@ function createApp({ rewards, payer, arcade, geo, network = 'dogecoin-testnet', 
   const hits = new Map();
   setInterval(() => { const t = Date.now(); for (const [k, a] of hits) if (!a.length || t - a[a.length - 1] > 60000) hits.delete(k); }, 60000).unref(); // keys (ip+path) used to pile up forever
   app.use((req, res, next) => { const k = req.ip + req.path; const t = Date.now(); const a = (hits.get(k) || []).filter(x => t - x < 60000); a.push(t); hits.set(k, a); if (a.length > 30) return res.status(429).json({ ok: false, error: 'rate_limited' }); next(); });
-  app.get('/health', (req, res) => res.json({ ok: true, network, mode: rewards.cfg.mode, ...(arcade ? { arcade: arcade.address(), tiers: (rewards.cfg.tiers || []).length, houseFeeBps: rewards.cfg.houseFeeBps ?? null, geo: geo ? geo.mode : 'off' } : {}) }));
+  app.get('/health', (req, res) => res.json({ ok: true, network, mode: rewards.cfg.mode, ...(arcade ? { arcade: arcade.address(), arcadeVersion: arcade.version || 4, tiers: (rewards.cfg.tiers || []).length, houseFeeBps: rewards.cfg.houseFeeBps ?? null, geo: geo ? geo.mode : 'off' } : {}) }));
   const geoCheck = req => geo ? geo.check(req) : Promise.resolve(null);
   const fail = (res, e) => res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' });
   if (arcade) app.get('/arcade', (req, res) => res.json({ ok: true, network, address: arcade.address() }));
@@ -25,11 +25,31 @@ function createApp({ rewards, payer, arcade, geo, network = 'dogecoin-testnet', 
     try { const [g, chainTiers, pool] = await Promise.all([geoCheck(req), arcade.tiers ? arcade.tiers().catch(() => null) : null, arcade.pool ? arcade.pool().catch(() => null) : null]);
       const e = rewards.eligibility({ player, geo: g });
       if (chainTiers) e.tiers = e.tiers.map(t => { const c = chainTiers[t.index]; if (!c) return { ...t, allowed: false, reason: 'not_on_chain' };
-        const r = !c.enabled ? 'tier_disabled' : Math.abs(c.fee - Number(t.feeDoge)) > 1e-9 ? 'tier_fee_mismatch' : (pool && pool.available < c.maxGross) ? 'pool_low' : t.reason;
+        const r = !c.enabled ? 'tier_disabled' : Math.abs(c.fee - Number(t.feeDoge)) > 1e-9 ? 'tier_fee_mismatch' : (pool && pool.available < c.maxGross) ? 'pool_low'
+          : (pool && pool.dailyLeft != null && pool.dailyLeft < c.maxGross) ? 'daily_budget' : t.reason; // v5: on-chain daily payout ceiling
         return { ...t, allowed: !r, reason: r }; });
-      if (pool) e.pool = { availableDoge: pool.available, houseFeeBps: pool.houseFeeBps, paused: pool.paused };
+      if (pool) e.pool = { availableDoge: pool.available, houseFeeBps: pool.houseFeeBps, paused: pool.paused, ...(pool.dailyLeft != null ? { dailyLeftDoge: pool.dailyLeft } : {}) };
       if (e.reason === 'no_tier_available' || (e.reason == null && e.tiers.length && !e.tiers.some(t => t.allowed))) { e.reason = 'no_tier_available'; e.ok = false; }
       res.json({ ...e, ok: true, eligible: e.ok && !(pool && pool.paused), reason: pool && pool.paused ? 'paused' : e.reason });
+    } catch (e) { fail(res, e); } });
+  // v5: entry voucher. Same checks as /eligibility (region, limits, tier, pool, daily ceiling, paused) + 18+/terms, then an EIP-712
+  // signature by the dedicated voucher key; the contract re-checks flags, region blocklist, expiry and the per-wallet nonce.
+  if (arcade && voucher) app.post('/voucher', async (req, res) => {
+    const b = req.body || {}; const player = String(b.player || ''); const tier = Number(b.tier);
+    if (!/^0x[0-9a-fA-F]{40}$/.test(player)) return res.status(400).json({ ok: false, error: 'bad_address' });
+    if (!Number.isInteger(tier) || tier < 0 || tier > 7) return res.status(400).json({ ok: false, error: 'bad_tier' });
+    const no = code => { const e = new Error(code); e.code = code; throw e; };
+    try {
+      const [g, pool, chainTiers] = await Promise.all([geoCheck(req), arcade.pool(), arcade.tiers()]);
+      if (pool.paused) no('paused');
+      const e = rewards.eligibility({ player, geo: g }); if (e.reason && e.reason !== 'no_tier_available') no(e.reason);
+      const t = e.tiers.find(x => x.index === tier); if (!t || !t.allowed) no(t ? t.reason : 'tier_not_offered');
+      const c = chainTiers[tier]; if (!c || !c.enabled) no('tier_disabled');
+      if (Math.abs(c.fee - Number(t.feeDoge)) > 1e-9) no('tier_fee_mismatch');
+      if (pool.available < c.maxGross) no('pool_low'); if (pool.dailyLeft != null && pool.dailyLeft < c.maxGross) no('daily_budget');
+      const region = (g && (g.region || g.country)) || 'XX';
+      const v = await voucher.issue({ player, tier, eligibility: { ok: true, region }, ageConfirmed: b.ageConfirmed, termsVersion: b.termsVersion, expectedTermsVersion: rewards.cfg.termsVersion });
+      res.json({ ok: true, ...v });
     } catch (e) { fail(res, e); } });
   app.post('/session', async (req, res) => {
     if (!arcade) return res.json({ ok: true, ...rewards.newSession() });
@@ -76,13 +96,19 @@ if (require.main === module) {
   } else throw new Error('unknown PAYOUT_BACKEND ' + backend);
   const rewards = createRewards({ statePath: path.join(__dirname, '..', 'data', netmod.stateFileName(backend, net)), termsVersion: netmod.TERMS_VERSION, houseFeeBps: net.houseFeeBps, ...extra });
   const geo = require('./geo').createGeo({ mode: net.geoMode, lookup: net.geoLookup });
-  const arcade = backend === 'dogeos' && process.env.ARCADE !== '0' ? require('./arcade').createArcadeChain() : undefined;
-  const app = createApp({ rewards, payer, arcade, geo, network });
+  const useArcade = backend === 'dogeos' && process.env.ARCADE !== '0', v5 = Number(net.arcadeVersion) === 5;
+  const arcade = !useArcade ? undefined : v5 ? require('./arcade-v5').createArcadeV5Chain({ net }) : require('./arcade').createArcadeChain();
+  const voucher = arcade && v5 ? require('./voucher').createVoucherSigner({ keyFile: netmod.voucherKeyPath(net), arcadeAddress: arcade.address(), nonceOf: p => arcade.voucherNonce(p), chainId: net.chainId }) : undefined;
+  const app = createApp({ rewards, payer, arcade, geo, voucher, network });
+  if (arcade && arcade.sweepStale && process.env.SWEEP !== '0') { // resolver housekeeping: expire stale open runs (see src/arcade-v5.js)
+    let from = 1, busy = false; const tick = async () => { if (busy) return; busy = true;
+      try { from = (await arcade.sweepStale(from, m => console.log(new Date().toISOString() + ' sweeper: ' + m))).next; } catch (e) { console.error(new Date().toISOString() + ' sweeper error: ' + (e.shortMessage || e.message)); } finally { busy = false; } };
+    setTimeout(tick, 15000).unref(); setInterval(tick, +(process.env.SWEEP_INTERVAL_MS || 300000)).unref(); }
   mountGame(app);
   if (rewards.cfg.mode === 'batch') setInterval(() => rewards.flush(payer).catch(() => {}), +(process.env.BATCH_INTERVAL_MS || 600000));
   const port = +(process.env.PORT || 8787);
   const tag = net.isTestnet ? 'TESTNET' : 'MAINNET';
-  app.listen(port, () => console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=' + arcade.address() + ' geo=' + geo.mode + '/' + geo.lookup : ''} hot wallet=${w.address}`));
+  app.listen(port, () => console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=v' + (arcade.version || 4) + ' ' + arcade.address() + (voucher ? ' voucherSigner=' + voucher.address : '') + ' geo=' + geo.mode + '/' + geo.lookup : ''} hot wallet=${w.address}`));
 }
 // Replay guard for owner-proof nonces that forgets entries older than maxAgeMs (Map keeps insertion order: oldest first).
 function boundedNonceSet(maxAgeMs, maxSize = 50000) {

@@ -3,6 +3,7 @@
 const fs = require('fs'); const n = require('../src/network'); const { DEFAULT_BLOCKED_COUNTRIES, DEFAULT_BLOCKED_REGIONS } = require('../src/geo');
 const net = n.loadNetwork(); const pg = n.forPage(net); const out = process.argv[2] || 'terms.html';
 const tiers = pg.tiers.filter(t => t.offered), pct = (pg.houseFeeBps / 100) + '%', coin = net.isTestnet ? 'test DOGE' : 'DOGE';
+const v5 = Number(net.arcadeVersion) === 5;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Reward math from the profile (the same numbers the contract was deployed with; the game page re-checks them on-chain).
 const F = { base: +net.baseRewardDoge, perOrb: +net.perOrbDoge, tb: +net.maxTimeBonusDoge, hp: +net.hitPenaltyDoge, cap: +net.rewardCapDoge, par: +net.parTime, zero: +net.zeroTime };
@@ -35,8 +36,12 @@ ${net.isTestnet ? `<p class="warn"><b>TESTNET.</b> The pay-to-play mode currentl
 <ol><li>Connect a wallet on ${esc(net.label)} and pick an <b>entry tier</b>. You pay the tier's entry fee to the SheriffArcade smart contract (<a href="${esc(net.explorer)}/address/${esc(pg.arcadeAddress)}">${esc(pg.arcadeAddress)}</a>). The fee you pay must equal the tier's fee exactly; the contract and the server both check it.</li>
 <li>Play one run of Pixel Gulch. To win you must reach the end of the level and <b>beat the High Noon boss</b> (best-of-3 quick-draw). <b>Duel timing is fixed, not random:</b> the DRAW signal comes after ${waits.slice(0, 4).map(w => w + ' s').join(', ')} in rounds 1–4 (the sequence then repeats: ${esc(waits.join(', '))} s). It is the same for every player and every run. Decoy messages during the wait are cosmetic; pressing before DRAW loses the round.</li>
 <li>If you win, our server checks the result against the game's limits (time, orbs, hits) and posts it on-chain. The contract computes the reward. Nothing is paid until <b>you sign</b> <code>acceptReward</code> with the exact terms shown.</li>
-<li>If you die, quit, restart, leave the page or run out of time, the run fails. <b>Your entry fee stays in the prize pool. There are no refunds on failed runs.</b> You sign <code>acknowledgeForfeit</code> to confirm; unsigned unfinished runs forfeit automatically after ${Math.round(net.runTtl / 60)} minutes.</li>
-<li>One unsigned run per wallet: you can't start a new paid game until your last result is signed.</li></ol>
+<li>If you die, quit, restart, leave the page or run out of time, the run fails. <b>Your entry fee stays in the prize pool. There are no refunds on failed runs.</b> You sign <code>acknowledgeForfeit</code> to confirm; unsigned unfinished runs forfeit automatically after ${Math.round(net.runTtl / 60)} minutes${v5 ? ' (our server closes them on-chain as losses)' : ''}.</li>
+<li>One unsigned run per wallet: you can't start a new paid game until your last result is signed.</li>${v5 ? `
+<li><b>Entry pass:</b> before you pay, our server checks eligibility (region, limits, 18+ and terms acceptance) and gives your wallet a short-lived signed entry pass for one tier; the contract only accepts an entry with a valid pass.</li>
+<li><b>Your win is protected:</b> if you don't sign a posted win, anyone (including you) can call <code>settle</code> after ${Math.round(net.settleDelay / 3600)} hours and the contract pays it <b>to your wallet</b>. If a payment to your wallet fails, it is kept for you and you can withdraw it any time.</li>
+<li><b>If we never resolve your run</b> (no result and no loss recorded) within ${Math.round(net.runTtl / 60)} minutes plus ${Math.round(net.refundGrace / 86400)} days, you can take your entry fee back with <code>refundUnresolved</code>.</li>
+<li>The contract limits total prizes to <b>${esc(net.dailyCapDoge)} ${coin} per day (UTC)</b>. Rule or limit changes and withdrawals from the pool are time-locked (announced on-chain ${Math.round(net.timelockDelaySec / 3600)} hour(s) before they can take effect) and never change a run already paid for.</li>` : ''}</ol>
 
 <h2 id="tiers">3. Entry tiers</h2>
 <table><tr><th>Tier</th><th>Entry</th><th>Reward multiplier</th><th>Difficulty</th><th>A win pays (after fee)</th></tr>
@@ -70,7 +75,7 @@ Time bonus: ${esc(net.maxTimeBonusDoge)} if you finish within ${Math.floor(net.p
 <li>We don't sell data or use ad trackers.</li></ul>
 
 <h2 id="fair">8. Fair play</h2>
-<p>Cheating, bots, modified clients, exploiting bugs, or multiple wallets to dodge limits are not allowed. Suspicious results may be refused, and we may refund an entry fee instead of paying a reward (the contract allows refunds of open runs). We can pause the arcade at any time.</p>
+<p>Cheating, bots, modified clients, exploiting bugs, or multiple wallets to dodge limits are not allowed. Suspicious results may be refused, and we may refund an entry fee instead of paying a reward (the contract allows refunds of open runs). We can pause the arcade at any time${v5 ? '; while paused, new entries, results and payouts wait, but refunds still work, and a posted win can be held at most 30 days past the settle delay' : ''}.</p>
 
 <h2 id="other">9. Other terms</h2>
 <ul><li>The game is provided "as is". Blockchain networks, wallets and our server can fail; we're not responsible for network fees, lost keys or wallet issues.</li>
