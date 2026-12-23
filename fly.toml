@@ -1,7 +1,7 @@
 # Fly.io: Sheriff Pixel tournament server (DogeOS Chikyu TESTNET)
 # Create the volume first:  fly volumes create sheriff_data --region dfw --size 1
 app = "sheriff-pixel-tournament"
-primary_region = "dfw"   # Dallas, near Texas
+primary_region = "iad"   # Ashburn, VA (dfw/Dallas is not offered on this Fly account)
 
 [build]
   dockerfile = "Dockerfile"
