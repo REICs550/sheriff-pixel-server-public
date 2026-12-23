@@ -1,7 +1,7 @@
 const express = require('express'); const path = require('path'); const fs = require('fs');
 const { createRewards } = require('./rewards');
 
-function createApp({ rewards, payer, arcade, geo, voucher, tournament, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || 'https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787' } = {}) {
+function createApp({ rewards, payer, arcade, geo, voucher, tournament, feedbackDir, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || 'https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787' } = {}) {
   // TRUST_PROXY=1 = trust exactly one proxy hop. Behind the Pinggy tunnel the server's socket peer is the local ssh tunnel and Pinggy
   // APPENDS the real client IP as the last X-Forwarded-For entry (verified 2026-11-28: a client-sent "8.8.8.8" arrives as "8.8.8.8, <real ip>").
   // Express then uses that rightmost entry, so client-forged entries are ignored. Do not raise this above 1 unless another trusted hop is added.
@@ -73,6 +73,9 @@ function createApp({ rewards, payer, arcade, geo, voucher, tournament, network =
   if (arcade) app.post('/admin/refund', admin, async (req, res) => { // compliance remedy: refund an OPEN run's entry fee on-chain
     if (!/^\d+$/.test(String(req.body?.runId))) return res.status(400).json({ ok: false, error: 'bad_run_id' });
     try { res.json({ ok: true, ...(await arcade.refund(String(req.body.runId))) }); } catch (e) { res.status(500).json({ ok: false, error: (e.shortMessage || e.message || '').slice(0, 160) }); } });
+  // Player bug reports / feedback: POST /api/feedback (public, rate-limited) logs to DATA_DIR/bug-reports.json for Eric to review;
+  // GET /api/admin/feedback (ADMIN_TOKEN) lists them. Reports are never applied automatically.
+  require('./feedback').mountFeedback(app, { admin, dataDir: feedbackDir });
   app.post('/admin/mode', admin, (req, res) => { if (!['immediate', 'batch', 'manual'].includes(req.body?.mode)) return res.status(400).end(); rewards.setMode(req.body.mode); res.json({ mode: req.body.mode }); });
   return app;
 }
@@ -104,7 +107,7 @@ if (require.main === module) {
   const voucher = arcade && v5 ? require('./voucher').createVoucherSigner({ keyFile: process.env.VOUCHER_SIGNER_PRIVATE_KEY ? undefined : netmod.voucherKeyPath(net), privateKey: process.env.VOUCHER_SIGNER_PRIVATE_KEY ? netmod.roleKey('voucher', net).privateKey : undefined, arcadeAddress: arcade.address(), nonceOf: p => arcade.voucherNonce(p), chainId: net.chainId }) : undefined;
   // v6 tournament pots (Daily 1 / Weekly 5 test DOGE) replace the v5 house-funded prize pool for the pay-to-play page. TOURNAMENT=0 disables.
   const tournament = backend === 'dogeos' && net.isTestnet && process.env.TOURNAMENT !== '0' && require('fs').existsSync(require('path').join(__dirname, '..', 'v6', 'ops', 'tournament-v6-deployment.json')) ? require('./tournament').createTournament({ net, rewards }) : undefined;
-  const app = createApp({ rewards, payer, arcade, geo, voucher, tournament, network });
+  const app = createApp({ rewards, payer, arcade, geo, voucher, tournament, network, feedbackDir: DATA });
   if (tournament && process.env.FINALIZER !== '0') { setTimeout(() => tournament.finalizeDue(), 20000).unref(); setInterval(() => tournament.finalizeDue(), +(process.env.FINALIZE_INTERVAL_MS || 60000)).unref(); }
   if (arcade && arcade.sweepStale && process.env.SWEEP !== '0') { // resolver housekeeping: expire stale open runs (see src/arcade-v5.js)
     let from = 1, busy = false; const tick = async () => { if (busy) return; busy = true;
