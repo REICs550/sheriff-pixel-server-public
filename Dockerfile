@@ -3,7 +3,8 @@ FROM node:22-slim
 ENV NODE_ENV=production PORT=8787
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+# --force: package-lock.json marks the darwin-only optional fsevents (ganache dev dep) as required, which makes plain npm ci fail on Linux (EBADPLATFORM).
+RUN npm ci --omit=dev --force --no-audit --no-fund && npm cache clean --force
 COPY src ./src
 # v6 tournament ABI + public deployment record (address, deploy block). No keys live here.
 COPY v6/build/SheriffTournamentV6.json ./v6/build/SheriffTournamentV6.json
