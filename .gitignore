@@ -9,3 +9,11 @@ e2e/live-end.png
 e2e/live-dapp-end.png
 __pycache__/
 v5/build-artifacts/
+.env
+.env.*
+!.env.example
+data-*/
+*.corrupt-*
+*.tmp-*
+.cache/
+coverage/

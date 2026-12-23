@@ -1,0 +1,39 @@
+# Render Blueprint: Sheriff Pixel tournament server (DogeOS Chikyu TESTNET)
+services:
+  - type: web
+    name: sheriff-pixel-tournament
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter            # always-on (free instances sleep, which would stop the round finalizer)
+    region: ohio             # closest Render region to Texas
+    healthCheckPath: /health
+    numInstances: 1          # single writer for the JSON state on the disk
+    disk:
+      name: sheriff-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NETWORK
+        value: testnet
+      - key: PAYOUT_BACKEND
+        value: dogeos
+      - key: PAYOUT_MODE
+        value: immediate
+      - key: DATA_DIR
+        value: /data
+      - key: TRUST_PROXY
+        value: "1"
+      - key: SERVE_GAME
+        value: "0"
+      - key: CORS_ORIGINS
+        value: https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787
+      - key: RESOLVER_PRIVATE_KEY
+        sync: false
+      - key: VOUCHER_SIGNER_PRIVATE_KEY
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false

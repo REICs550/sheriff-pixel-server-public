@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const KOINU = 1e8;
-const TERMS_VERSION = '2026-11-28b'; // b = v5 contract (entry pass, settle, refund of unresolved runs, daily cap, timelock) // bump when terms.html changes materially: players must re-accept
+const TERMS_VERSION = '2026-12-18t'; // b = v5 contract (entry pass, settle, refund of unresolved runs, daily cap, timelock) // bump when terms.html changes materially: players must re-accept
 const SECRETS = process.env.SECRETS_DIR || path.join(__dirname, '..', '.secrets');
 const TESTNET_WALLET_FILE = path.resolve(path.join(SECRETS, 'dogeos-wallet.json'));
 // v5 hot keys (testnet). Each role has its own key; mainnet must use different files (see assertNetworkReady).
@@ -216,6 +216,37 @@ function voucherKeyPath(net = loadNetwork()) {
   const p = env('VOUCHER_KEY_FILE', null); return p ? path.resolve(p) : null;
 }
 
+// ---- Cloud hosting (Railway / Render / Fly.io): keys and state location from env vars ----
+// Role keys: RESOLVER_PRIVATE_KEY / VOUCHER_SIGNER_PRIVATE_KEY (hex, with or without 0x) win when set; otherwise the local
+// .secrets/*.json key files are used exactly as before. Only these two least-privilege roles are ever needed by the server.
+// Errors never include key material.
+function normalizePrivateKey(v, label) {
+  let k = String(v || '').trim();
+  if (!k) return null;
+  if (!/^0x/i.test(k)) k = '0x' + k;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(k)) throw new Error(label + ' is not a valid 32-byte hex private key');
+  return k;
+}
+const ROLE_ENV = { resolver: 'RESOLVER_PRIVATE_KEY', voucher: 'VOUCHER_SIGNER_PRIVATE_KEY' };
+/** -> { privateKey, source: 'env'|'file' } for 'resolver' | 'voucher'. */
+function roleKey(role, net = loadNetwork()) {
+  const envName = ROLE_ENV[role]; if (!envName) throw new Error('unknown role ' + role);
+  const fromEnv = normalizePrivateKey(process.env[envName], envName);
+  if (fromEnv) return { privateKey: fromEnv, source: 'env' };
+  const f = role === 'resolver' ? resolverKeyPath(net) : voucherKeyPath(net);
+  if (!f || !fs.existsSync(f)) throw new Error('missing ' + role + ' key: set ' + envName + ' (cloud) or provide the local ' + role + ' key file');
+  let j; try { j = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { throw new Error('cannot read ' + role + ' key file'); }
+  const k = normalizePrivateKey(j.privateKey, role + ' key file');
+  if (!k) throw new Error(role + ' key file has no privateKey');
+  return { privateKey: k, source: 'file' };
+}
+/** Where runtime state lives. DATA_DIR (e.g. /data on a cloud volume) or ./data. Created if missing. */
+function dataDir() {
+  const d = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'data');
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+
 function real(p) {
   try { return fs.realpathSync(p); } catch { return path.resolve(p); }
 }
@@ -346,6 +377,6 @@ function stateFileName(backend, net = loadNetwork()) {
 
 module.exports = {
   PROFILES, TESTNET_WALLET_FILE, TESTNET_RESOLVER_FILE, TESTNET_VOUCHER_FILE, REQUIRED_MAINNET, KOINU,
-  loadNetwork, applyEnv, walletPath, resolverKeyPath, voucherKeyPath, assertNetworkReady, missingMainnetFields,
+  loadNetwork, applyEnv, walletPath, resolverKeyPath, voucherKeyPath, roleKey, dataDir, assertNetworkReady, missingMainnetFields,
   forPage, formulaOf, rewardsOpts, stateFileName, isFilled, dogeToKoinu, publicTiers, TERMS_VERSION,
 };

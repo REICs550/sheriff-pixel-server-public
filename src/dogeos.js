@@ -64,14 +64,16 @@ const POOL_ABI = ['function payout(address to, uint256 amount)', 'function daily
 function loadDeployment() { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'contracts', 'build', 'deployment.json'), 'utf8')); }
 function createContractPayer({ provider, signer, contract, address, wait = true } = {}) {
   provider ||= makeProvider();
-  if (!contract) { signer ||= new ethers.Wallet(loadWallet().privateKey, provider); contract = new ethers.Contract(address || process.env.REWARD_POOL_ADDRESS || net.rewardPoolAddress || loadDeployment().address, POOL_ABI, signer); }
+  // Legacy RewardPool payer (pre-v5). Built lazily on first payout so a cloud host that only runs v5/v6 tournaments
+  // does not need the legacy hot-wallet key file at startup.
+  const getContract = () => (contract ||= (() => { signer ||= new ethers.Wallet(loadWallet().privateKey, provider); return new ethers.Contract(address || process.env.REWARD_POOL_ADDRESS || net.rewardPoolAddress || loadDeployment().address, POOL_ABI, signer); })());
   let chain = Promise.resolve();
   return outs => (chain = chain.catch(() => {}).then(async () => {
     await assertChain(provider);
     for (const o of outs) if (!isEvmAddress(o.address)) throw new Error('bad_address ' + o.address);
     const txs = [];
     for (const o of outs) {
-      const tx = await contract.payout(normalize(o.address), koinuToWei(o.value));
+      const tx = await getContract().payout(normalize(o.address), koinuToWei(o.value));
       if (wait) { const r = await tx.wait(1, 120000); if (r && r.status !== 1) throw new Error('tx reverted ' + tx.hash); }
       txs.push({ address: o.address, txid: tx.hash, url: txUrl(tx.hash) });
     }

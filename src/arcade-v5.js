@@ -23,7 +23,7 @@ const doge = w => Number(BigInt(w) / 10n ** 12n) / 1e6;
 function createArcadeV5Chain({ provider, signer, contract, address, wait = true, net = netmod.loadNetwork() } = {}) {
   provider ||= new ethers.JsonRpcProvider(net.rpcUrl || d.RPC);
   if (!contract) {
-    if (!signer) { const f = netmod.resolverKeyPath(net); if (!f || !fs.existsSync(f)) throw new Error('missing v5 resolver key file'); signer = new ethers.Wallet(JSON.parse(fs.readFileSync(f, 'utf8')).privateKey, provider); }
+    if (!signer) { signer = new ethers.Wallet(netmod.roleKey('resolver', net).privateKey, provider); } // RESOLVER_PRIVATE_KEY env or local key file
     contract = new ethers.Contract(address || net.arcadeAddress, ARCADE_V5_ABI, signer);
   }
   const cfgs = new Map(); const configAt = async v => { if (!cfgs.has(v)) cfgs.set(v, await contract.configAt(v)); return cfgs.get(v); };

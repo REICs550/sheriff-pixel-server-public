@@ -1,0 +1,82 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sheriff Pixel — Terms of Use &amp; Official Rules</title><link rel="icon" type="image/png" href="icon-192.png">
+<style>body{background:#1b1424;color:#f3eefa;font:15px/1.55 "Courier New",monospace;margin:0;padding:18px}main{max-width:760px;margin:auto}
+h1{color:#ffe29a;font-size:22px}h2{color:#ffd23f;font-size:17px;margin-top:26px;border-bottom:1px solid #4a4256}a{color:#ffe29a}
+table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #4a4256;padding:4px 8px;text-align:left}.warn{background:#7d1f30;color:#ffe29a;padding:8px 10px;border-radius:8px}
+code{color:#a8d4ff;overflow-wrap:anywhere;word-break:break-all}small{color:#a8a0b8}</style></head><body><main>
+<p><a href="play-dapp.html">← Back to the game</a></p>
+<h1>🤠 Sheriff Pixel — Terms of Use &amp; Official Rules</h1>
+<p><small>Version 2026-12-18t · Network: DogeOS Chikyu Testnet (chain 6281971)</small></p>
+<p class="warn"><b>TESTNET.</b> The pay-to-play mode runs on the DogeOS Chikyu Testnet (chain 6281971). Test DOGE has <b>no monetary value</b>, cannot be bought from us, and cannot be redeemed for anything. These terms describe how the tournament works today. Any mainnet launch will publish updated terms first.</p>
+<p>By paying an entry fee you agree to these Terms and Official Rules. If you do not agree, don't play the paid mode. The free version of the game needs no wallet and has no entry fee.</p>
+
+<h2 id="eligibility">1. Who can play</h2>
+<ul><li>You must be <b>18 or older</b> (or the age of majority where you live, if higher). The page asks you to confirm this before your first paid game.</li>
+<li>You must be in a place where paid-entry games of skill are legal for you. Paid play is not offered in blocked regions. On testnet the region check only shows a notice.</li>
+<li>One person, one wallet. Don't play on behalf of someone else.</li></ul>
+
+<h2 id="rules">2. Official Rules — Daily and Weekly Tournament Pots</h2>
+<p>Pay-to-play is a <b>tournament</b>. Your entry fee goes into the pot of the round you enter. Prizes are paid only from that pot, so a pot can never pay out more than players put in.</p>
+<table><tr><th>Pot</th><th>Entry fee per run</th><th>Round</th></tr>
+<tr><td>Daily Pot</td><td>1 test DOGE</td><td>24 hours, aligned to UTC days (00:00 UTC to 00:00 UTC)</td></tr>
+<tr><td>Weekly Pot</td><td>5 test DOGE</td><td>7 days, aligned to UTC weeks</td></tr></table>
+<ol>
+<li>Connect a wallet on DogeOS Chikyu Testnet, choose the <b>Daily Pot</b> or the <b>Weekly Pot</b>, and choose a difficulty. Before you pay, our server checks eligibility (region, daily entry limit, 18+ and terms acceptance) and gives your wallet a short-lived signed entry pass. The tournament contract (<a href="https://dogeos-testnet.l2scan.co/address/0x0f2eE695031Ba6f1d3bb85Ef2995fae5a6A7aE16">0x0f2eE695031Ba6f1d3bb85Ef2995fae5a6A7aE16</a>) only accepts an entry with a valid pass, the exact entry fee, and the current round.</li>
+<li>Play one run of Pixel Gulch. Whether you beat the High Noon boss, lose the duel, or die on the way, the run receives a <b>verified score</b>.</li>
+<li><b>Retries:</b> you may enter as many times as you like, paying the entry fee each time. Every entry is added to that round's pot. <b>Only your single best score</b> in that pot and round counts on the leaderboard, so one wallet can hold only one place.</li>
+<li><b>Ties:</b> if two wallets have the same best score, the one that reached that score first ranks higher.</li>
+<li><b>Boss duel timing is fixed, not random:</b> the DRAW signal follows the same published sequence for every player and every run. Decoy messages are cosmetic. No random luck decides a duel.</li>
+</ol>
+
+<h2 id="difficulty">3. Difficulty = score multiplier</h2>
+<table><tr><th>Difficulty</th><th>Score multiplier</th><th>Game</th></tr>
+<tr><td>Deputy</td><td>×1.0</td><td>Normal speed</td></tr>
+<tr><td>Sheriff</td><td>×1.5</td><td>Harder: faster, more aggressive bandits, quicker draw</td></tr>
+<tr><td>Marshal</td><td>×2.0</td><td>Hardest: fastest bandits, quickest draw</td></tr></table>
+<p>Difficulty multiplies your <b>leaderboard points only</b>, never a DOGE payout. The entry fee depends only on the pot (1 test DOGE Daily, 5 test DOGE Weekly), not on the difficulty.</p>
+
+<h2 id="score">4. How the score is calculated</h2>
+<p><code>base points = 100 × orbs collected (up to 30) + 5,000 if you beat the High Noon boss + time bonus − 250 × hits taken</code>, and not below 0.<br>
+<code>time bonus</code> (only if you beat the boss): 1,500 if you finish within 2:00, falling evenly to 0 at 5:00.<br>
+<code>score = base points × difficulty multiplier</code> (×1.0, ×1.5 or ×2.0).</p>
+<p>Beating the boss is worth far more than orbs or speed, so clearing High Noon matters most. Our server checks each result against the game's limits (orbs, hits, time, and that the run was not faster than real time) and computes the score itself. Results it can't verify are not scored.</p>
+<p>Example: 20 orbs, boss beaten in 3:00, 1 hit, Sheriff difficulty → (2,000 + 5,000 + 1,000 − 250) = 7,750 × 1.5 = <b>11,625</b>. Example: died with 10 orbs, Marshal → (1,000 − 750) = 250 × 2.0 = <b>500</b>.</p>
+
+<h2 id="payouts">5. Prizes, the 5% house fee and splits</h2>
+<p>When a round ends, the server's resolver posts the top unique wallets on-chain and the contract credits prizes. Winners then press <b>Claim Winnings</b> (the contract's <code>claim</code>) to withdraw.</p>
+<ul>
+<li><b>3 or more unique players:</b> a <b>5% house fee</b> is taken from the pot. The remaining 95% is split among the Top 3: <b>50% / 30% / 20%</b>. Any rounding remainder goes to 1st place, so nothing is left stranded.</li>
+<li><b>2 unique players:</b> 5% house fee, and the remaining 95% is split <b>62.5% / 37.5%</b> between 1st and 2nd.</li>
+<li><b>1 unique player:</b> that player gets a <b>100% refund</b> of their entries, with no house fee.</li>
+<li><b>0 players:</b> nothing to pay.</li>
+</ul>
+<p>The house fee is credited to the operator's fee address. Prizes are credited to winners' claimable balances, so a wallet that cannot receive DOGE can never block a round from being finalized.</p>
+
+<h2 id="refunds">6. Refund protection</h2>
+<p>If a round is still <b>not finalized 3 days after it ended</b>, any entrant can call <code>refundExpiredRound</code> and get <b>100%</b> of their own entries for that round credited back, then claim them. A round that has been finalized cannot be refunded.</p>
+
+<h2 id="odds">7. Skill and risk</h2>
+<p>This is designed as a <b>game of skill</b>: no random prize draws, a fixed public score formula, and a boss duel with the same fixed timing for everyone. Your result depends on how you play; your device, screen and connection can also affect reaction-based play. Entry fees go into the pot, and only the top scores of a round receive a share. You can pay entry fees and win nothing. Only play with what you can afford to lose.</p>
+
+<h2 id="responsible">8. Responsible play</h2>
+<ul><li>Only play with what you can afford to lose. Never chase losses.</li>
+<li>At most 20 paid entries per wallet per UTC day.</li>
+<li>You can set your <b>own daily limit</b> on the page ("Set my daily limit"). It's stored on your device.</li>
+<li>If gaming stops being fun, take a break. In the US you can call or text <b>1-800-GAMBLER</b> or visit <a href="https://www.ncpgambling.org/">ncpgambling.org</a>.</li></ul>
+
+<h2 id="privacy">9. Privacy note</h2>
+<ul><li>We don't ask for your name, email or password. We only receive your public wallet address.</li>
+<li>Our reward server sees your wallet address, entry ids, game results (orbs, time, hits, score) and your IP address, used for the region check and rate limiting.</li>
+<li>Entries and payouts are public on the blockchain, linked to your wallet address.</li>
+<li>Your browser stores your terms acceptance, chosen pot and difficulty, and self-limit locally.</li></ul>
+
+<h2 id="fair">10. Fair play</h2>
+<p>Cheating, bots, modified clients, exploiting bugs, or multiple wallets to dodge limits are not allowed. Suspicious results may be refused. The operator can pause <b>new entries</b> at any time; a pause never blocks claims or refunds.</p>
+
+<h2 id="other">11. Other terms</h2>
+<ul><li>The game is provided "as is". Blockchain networks, wallets and our server can fail.</li>
+<li>We may change these terms; the page asks you to accept again when the version changes.</li>
+<li>Contact: <a href="https://github.com/REICs550/sheriff-pixel/issues">github.com/REICs550/sheriff-pixel/issues</a>.</li></ul>
+<p><small>Sheriff Pixel is an independent game and isn't operated by DogeOS or MyDoge.</small></p>
+<p><a href="play-dapp.html">← Back to the game</a> · <a href="index.html">Free version</a></p>
+</main></body></html>

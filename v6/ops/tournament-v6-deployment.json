@@ -1,0 +1,32 @@
+{
+ "chainId": 6281971,
+ "version": 6,
+ "address": "0x0f2eE695031Ba6f1d3bb85Ef2995fae5a6A7aE16",
+ "deployTx": "0x8a3288dd73616343db54697350a25a36155578c47ec617963196636532897e04",
+ "block": 10460445,
+ "deployedAt": "2026-12-18T23:45:17.455Z",
+ "solc": "0.8.26+commit.8a97fa7a.Emscripten.clang",
+ "evmVersion": "shanghai",
+ "viaIR": true,
+ "owner": "0xd36D70C0FACE3657417154bFE80139D8c9885a6E",
+ "roles": {
+  "resolver": "0x9A09a665582b690481a149D99335eD350126aB09",
+  "voucherSigner": "0xAa1F183ED17b102D5947197AC19d90f06e1E03B1",
+  "pauseGuardian": "0x92d2670f3adC230C4037b576B1E680a4A71C0866",
+  "feeRecipient": "0x5496e08d5e1DccC38Bcb67356aE46299Ab008DD6"
+ },
+ "entryFeesDoge": {
+  "daily": "1",
+  "weekly": "5"
+ },
+ "houseFeeBps": 500,
+ "verified": {
+  "bytecode": true,
+  "chainId": true,
+  "domainSeparator": true,
+  "roles": true,
+  "fees": true,
+  "notPaused": true,
+  "roundIds": true
+ }
+}

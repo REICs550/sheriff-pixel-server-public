@@ -6,10 +6,15 @@ const fs = require('fs'); const { ethers } = require('ethers');
 const TYPES = { Entry: [{ name: 'player', type: 'address' }, { name: 'tier', type: 'uint8' }, { name: 'flags', type: 'uint8' }, { name: 'region', type: 'bytes8' }, { name: 'expiry', type: 'uint64' }, { name: 'nonce', type: 'uint64' }] };
 const FLAG_ELIGIBLE = 1, FLAG_AGE_OK = 2;
 const region8 = s => ethers.zeroPadBytes(ethers.toUtf8Bytes(String(s || 'XX').slice(0, 8)), 8);
-function createVoucherSigner({ keyFile = process.env.VOUCHER_KEY_FILE, contract, arcadeAddress, nonceOf, chainId, ttlSec = 600, now = () => Math.floor(Date.now() / 1000) }) {
+function createVoucherSigner({ keyFile = process.env.VOUCHER_KEY_FILE, privateKey, contract, arcadeAddress, nonceOf, chainId, ttlSec = 600, now = () => Math.floor(Date.now() / 1000) }) {
   nonceOf ||= p => contract.voucherNonce(p); arcadeAddress ||= contract.target;
-  if (!keyFile || !fs.existsSync(keyFile)) throw new Error('missing voucher key file');
-  const wallet = new ethers.Wallet(JSON.parse(fs.readFileSync(keyFile, 'utf8')).privateKey); // never logged
+  let pk = privateKey;
+  if (!pk && !keyFile && process.env.VOUCHER_SIGNER_PRIVATE_KEY) pk = require('./network').roleKey('voucher').privateKey; // cloud: env var
+  if (!pk) {
+    if (!keyFile || !fs.existsSync(keyFile)) throw new Error('missing voucher key file');
+    pk = JSON.parse(fs.readFileSync(keyFile, 'utf8')).privateKey;
+  }
+  const wallet = new ethers.Wallet(pk); // never logged
   const domain = { name: 'SheriffArcade', version: '5', chainId: Number(chainId), verifyingContract: arcadeAddress };
   return {
     address: wallet.address,

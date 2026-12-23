@@ -1,0 +1,40 @@
+# Fly.io: Sheriff Pixel tournament server (DogeOS Chikyu TESTNET)
+# Create the volume first:  fly volumes create sheriff_data --region dfw --size 1
+app = "sheriff-pixel-tournament"
+primary_region = "dfw"   # Dallas, near Texas
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  NETWORK = "testnet"
+  PAYOUT_BACKEND = "dogeos"
+  PAYOUT_MODE = "immediate"
+  PORT = "8787"
+  DATA_DIR = "/data"
+  TRUST_PROXY = "1"
+  SERVE_GAME = "0"
+  CORS_ORIGINS = "https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787"
+
+[mounts]
+  source = "sheriff_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"    # never sleep: the round finalizer must keep running
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "20s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
