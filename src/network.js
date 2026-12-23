@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const KOINU = 1e8;
-const TERMS_VERSION = '2026-12-18t'; // b = v5 contract (entry pass, settle, refund of unresolved runs, daily cap, timelock) // bump when terms.html changes materially: players must re-accept
+const TERMS_VERSION = '2026-12-22t'; // b = v5 contract (entry pass, settle, refund of unresolved runs, daily cap, timelock) // bump when terms.html changes materially: players must re-accept
 const SECRETS = process.env.SECRETS_DIR || path.join(__dirname, '..', '.secrets');
 const TESTNET_WALLET_FILE = path.resolve(path.join(SECRETS, 'dogeos-wallet.json'));
 // v5 hot keys (testnet). Each role has its own key; mainnet must use different files (see assertNetworkReady).

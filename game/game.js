@@ -20,21 +20,30 @@ const fmtT = t => { const m = Math.floor(t / 60), s = Math.floor(t % 60); return
 
 // ---------- audio ----------
 const SFX = ['jump', 'flash', 'shatter', 'orb', 'hit', 'stun', 'toss', 'cheer', 'signal', 'lose'];
+// ---------- soundtrack playlist (data-driven: add { id, num, name, asset } here and the .wav in assets/ to add a track) ----------
+const TRACKS = [
+  { id: 'sunset', num: 1, name: 'Sunset Trail', asset: 'music' },
+  { id: 'gallop', num: 2, name: 'High Noon Gallop', asset: 'music2' },
+];
+const TRACK_KEY = 'sheriff_track';
+let trackIdx = 0;
+try { const savedT = localStorage.getItem(TRACK_KEY); const i = TRACKS.findIndex(t => t.id === savedT); if (i >= 0) trackIdx = i; } catch (e) {}
+const trackAsset = () => TRACKS[trackIdx].asset;
 let muted = false, audioOn = false, musicWanted = false;
 // Web Audio when the browser has it (low latency, per-sound volume on iOS, each sound decoded once); otherwise a pool of
 // <audio> elements (iOS Lockdown Mode disables Web Audio). The context is created inside the first tap/key, so no autoplay warning.
 const quiet = r => { if (r && r.catch) r.catch(() => {}); };
 const WA = !/[?&]htmlaudio=1/.test(location.search) && (window.AudioContext || window.webkitAudioContext);
-let AC = null, snd = null, music = null, primed = false; const buf = {}; let master = null, musicSrc = null, musicGain = null;
+let AC = null, snd = null, music = null, primed = false; const buf = {}; let master = null, musicSrc = null, musicGain = null, musicSrcKey = null, musicKey = null;
 function initAudio() {
   if (AC || snd) return;
   if (WA) try {
     AC = new WA(); master = AC.createGain(); master.connect(AC.destination); musicGain = AC.createGain(); musicGain.gain.value = 0.32; musicGain.connect(master);
-    SFX.concat('music').forEach(n => fetch(src(n, 'wav')).then(r => r.arrayBuffer()).then(a => new Promise((ok, no) => AC.decodeAudioData(a, ok, no))).then(b => { buf[n] = b; if (n === 'music') syncMusic(); }).catch(() => {}));
+    SFX.concat(TRACKS.map(t => t.asset)).forEach(n => fetch(src(n, 'wav')).then(r => r.arrayBuffer()).then(a => new Promise((ok, no) => AC.decodeAudioData(a, ok, no))).then(b => { buf[n] = b; if (TRACKS.some(t => t.asset === n)) syncMusic(); }).catch(() => {}));
     return;
   } catch (e) { AC = null; }
   snd = {}; SFX.forEach(n => { snd[n] = { i: 0, p: [0, 1, 2, 3].map(() => { const a = new Audio(src(n, 'wav')); a.preload = 'auto'; return a; }) }; });
-  music = new Audio(src('music', 'wav')); music.loop = true; music.volume = 0.32;
+  musicKey = trackAsset(); music = new Audio(src(musicKey, 'wav')); music.loop = true; music.volume = 0.32;
 }
 function play(n, v = 1) {
   if (muted || !audioOn) return;
@@ -42,12 +51,17 @@ function play(n, v = 1) {
   if (!snd) return; const s = snd[n]; const a = s.p[s.i++ % 4]; try { a.currentTime = 0; a.volume = clamp(v, 0, 1); quiet(a.play()); } catch (e) {}
 }
 // music follows one flag: wanted (title/play/showdown/end) and allowed (sound on, tab visible)
+function stopMusicSrc() { if (!musicSrc) return; try { musicSrc.stop(); } catch (e) {} try { musicSrc.disconnect(); } catch (e) {} musicSrc = null; musicSrcKey = null; }
 function syncMusic() {
-  const on = musicWanted && audioOn && !muted && !document.hidden;
+  const on = musicWanted && audioOn && !muted && !document.hidden, key = trackAsset();
   if (AC) {
-    if (on && !musicSrc && buf.music) { musicSrc = AC.createBufferSource(); musicSrc.buffer = buf.music; musicSrc.loop = true; musicSrc.connect(musicGain); musicSrc.start(); }
-    else if (!on && musicSrc) { try { musicSrc.stop(); } catch (e) {} musicSrc.disconnect(); musicSrc = null; }
-  } else if (music) { if (on) quiet(music.play()); else music.pause(); }
+    // only ever one music source: a track change stops the old one before the new one starts (no overlap)
+    if (musicSrc && (!on || musicSrcKey !== key)) stopMusicSrc();
+    if (on && !musicSrc && buf[key]) { musicSrc = AC.createBufferSource(); musicSrc.buffer = buf[key]; musicSrc.loop = true; musicSrc.connect(musicGain); musicSrc.start(); musicSrcKey = key; }
+  } else if (music) {
+    if (musicKey !== key) { music.pause(); musicKey = key; music.src = src(key, 'wav'); music.loop = true; }
+    if (on) quiet(music.play()); else music.pause();
+  }
 }
 function setMusic(on) { musicWanted = on; syncMusic(); }
 function unlock() { // called from user gestures only
@@ -59,7 +73,82 @@ function unlock() { // called from user gestures only
   syncMusic();
 }
 ['pointerup', 'touchend', 'click', 'keydown'].forEach(ev => addEventListener(ev, unlock, { passive: true, capture: true }));
-function setMute(m) { muted = m; syncMusic(); document.getElementById('mute').textContent = '♪ SOUND: ' + (muted ? 'OFF' : 'ON'); }
+function setMute(m) { muted = m; syncMusic(); document.getElementById('mute').textContent = '♪ SOUND: ' + (muted ? 'OFF' : 'ON'); if (typeof renderPlaylistUI === 'function') renderPlaylistUI(); }
+
+
+// ---------- soundtrack playlist UI: mini menu (title / lobby) + tiny HUD switcher during play ----------
+function selectTrack(i, fromGesture) {
+  i = ((i % TRACKS.length) + TRACKS.length) % TRACKS.length;
+  trackIdx = i;
+  try { localStorage.setItem(TRACK_KEY, TRACKS[i].id); } catch (e) {}
+  if (fromGesture) unlock(); // a click is a user gesture: starts audio if it wasn't unlocked yet (mute is still respected)
+  syncMusic();
+  renderPlaylistUI();
+}
+const nextTrack = fromGesture => selectTrack(trackIdx + 1, fromGesture);
+const plCss = document.createElement('style');
+plCss.textContent = '.sppl{font:bold 12px "Courier New",monospace;color:#fff;background:rgba(27,20,36,.94);border:3px solid #ffd23f;border-radius:10px;padding:6px 7px;box-sizing:border-box;text-align:left;box-shadow:3px 3px 0 #0008}'
+  + '.sppl h3{margin:0 0 5px;font-size:12px;color:#ffe29a;text-align:center;letter-spacing:1px}'
+  + '.sppl button{display:block;width:100%;box-sizing:border-box;font:bold 12px "Courier New",monospace;text-align:left;background:#2a1a22;color:#fff;border:2px solid #5a5068;border-radius:6px;padding:5px 6px;margin:3px 0;cursor:pointer;white-space:nowrap}'
+  + '.sppl button .n{color:#ff9ec7}.sppl button.on{border-color:#ffd23f;background:#3a2a4a;color:#ffe29a;box-shadow:0 0 0 1px #ffd23f inset}'
+  + '.sppl button.on .n{color:#ffd23f}.sppl .spnow{color:#7dff9a;font-size:10px;float:right;margin-left:6px}'
+  + '.sppl .sphint{font-size:10px;color:#a8d4ff;text-align:center;margin-top:4px;font-weight:normal}'
+  + '.sppl .spmute{text-align:center;font-size:11px;background:#ff7fae;color:#1b1424;border-color:#fff;margin-top:5px}'
+  + '#spPlaylist{position:fixed;z-index:22;right:max(10px,env(safe-area-inset-right));top:50%;transform:translateY(-50%);width:190px;display:none}'
+  + '#spSlotWrap{display:none}#spSlot #spSlotWrap{display:block}' + '#spSlot .sppl{width:100%;min-width:170px}'
+  + '#spSlot{flex:0 0 200px;display:flex;align-items:stretch}'
+  + '.spRow{display:flex;gap:10px;align-items:stretch;justify-content:center;flex-wrap:wrap}.spRow .spDiffCol{flex:1 1 300px;min-width:0}'
+  + '#dwc:has(#spSlot){max-width:min(800px,94vw)}'
+  + '#spHud{position:fixed;z-index:22;left:50%;transform:translateX(-50%);bottom:max(6px,env(safe-area-inset-bottom));display:none;font:bold 12px "Courier New",monospace;background:rgba(27,20,36,.82);color:#ffe29a;border:2px solid #ffd23f;border-radius:8px;padding:4px 9px;cursor:pointer}'
+  + '#spHud small{color:#ff9ec7;font-weight:normal}'
+  + '#spPop{position:fixed;z-index:23;left:50%;transform:translateX(-50%);bottom:40px;width:200px;display:none}'
+  + '#dwc .sppl button{display:block;width:100%;box-sizing:border-box;font:bold 12px "Courier New",monospace;text-align:left;background:#2a1a22;color:#fff;border:2px solid #5a5068;border-radius:6px;padding:5px 6px;margin:3px 0}'+ '#dwc .sppl button.on{border-color:#ffd23f;background:#3a2a4a;color:#ffe29a}'+ '#dwc .sppl button.spmute{text-align:center;font-size:11px;background:#ff7fae;color:#1b1424;border-color:#fff;margin-top:5px}'+ '#dwc .sppl h3{font-size:12px}'
+  + '@media (max-width:560px){#spPlaylist{width:160px;font-size:11px;top:auto;bottom:max(8px,env(safe-area-inset-bottom));transform:none}#spPlaylist button{font-size:11px}#spSlot{flex:1 1 100%}}'
+  + '@media (max-height:420px){#spPlaylist{top:auto;bottom:6px;transform:none;width:170px}}';
+document.head.appendChild(plCss);
+const mk = (tag, id, cls) => { const e = document.createElement(tag); if (id) e.id = id; if (cls) e.className = cls; return e; };
+const plMenu = mk('div', 'spPlaylist', 'sppl'), plPop = mk('div', 'spPop', 'sppl'), plHud = mk('button', 'spHud');
+plHud.type = 'button'; plHud.title = 'Soundtrack: tap to switch song';
+const plSlotWrap = mk('div', 'spSlotWrap', 'sppl'); // copy shown inside the pay-to-play lobby slot
+function plListHTML() {
+  return '<h3>♪ SOUNDTRACK</h3>' + TRACKS.map((t, i) => '<button type="button" data-track="' + i + '" class="' + (i === trackIdx ? 'on' : '') + '" aria-pressed="' + (i === trackIdx) + '"><span class="n">' + (i === trackIdx ? '♪ ' : '   ') + '#' + t.num + '</span> ' + t.name + (i === trackIdx ? '<span class="spnow">' + (muted ? 'MUTED' : 'PLAYING') + '</span>' : '') + '</button>').join('')
+    + '<button type="button" class="spmute" data-mute="1">♪ SOUND: ' + (muted ? 'OFF' : 'ON') + '</button><div class="sphint">More tracks coming soon</div>';
+}
+[plMenu, plPop, plSlotWrap, plHud].forEach(e => document.body.appendChild(e));
+function renderPlaylistUI() {
+  const h = plListHTML();
+  plMenu.innerHTML = h; plPop.innerHTML = h; plSlotWrap.innerHTML = h;
+  const t = TRACKS[trackIdx]; plHud.innerHTML = '♪ #' + t.num + ' <small>' + t.name + '</small> ▸';
+  const muteBtn = document.getElementById('mute'); if (muteBtn) muteBtn.textContent = '♪ SOUND: ' + (muted ? 'OFF' : 'ON');
+}
+function plClick(e) {
+  const b = e.target.closest('button'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  if (b.dataset.mute) { unlock(); setMute(!muted); renderPlaylistUI(); return; }
+  if (b.dataset.track != null) selectTrack(+b.dataset.track, true);
+}
+[plMenu, plPop, plSlotWrap].forEach(e => { e.addEventListener('click', plClick); e.addEventListener('pointerdown', ev => ev.stopPropagation()); e.addEventListener('pointerup', ev => ev.stopPropagation()); });
+let popOpen = false;
+plHud.addEventListener('pointerdown', e => e.stopPropagation());
+plHud.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); unlock(); popOpen = !popOpen; layoutPlaylistUI(); });
+addEventListener('pointerdown', e => { if (popOpen && !plPop.contains(e.target) && e.target !== plHud) { popOpen = false; layoutPlaylistUI(); } }, true);
+const isDappPage = () => !!document.getElementById('dw');
+function layoutPlaylistUI() {
+  const playing = (state === 'play' || state === 'showdown');
+  plHud.style.display = playing ? 'block' : 'none';
+  if (!playing) popOpen = false;
+  plPop.style.display = playing && popOpen ? 'block' : 'none';
+  if (isDappPage()) {
+    const slot = document.getElementById('spSlot');
+    if (slot && plSlotWrap.parentNode !== slot) slot.appendChild(plSlotWrap);
+    plMenu.style.display = 'none'; // the lobby slot shows the menu on the pay-to-play page
+  } else {
+    plMenu.style.display = (state === 'title' || state === 'end' || state === 'over') ? 'block' : 'none';
+  }
+}
+renderPlaylistUI();
+setInterval(layoutPlaylistUI, 200);
+window.SheriffMusic = Object.freeze({ tracks: TRACKS.map(t => Object.assign({}, t)), get current() { return Object.assign({}, TRACKS[trackIdx]); }, get playingKey() { return AC ? musicSrcKey : (music && !music.paused ? musicKey : null); }, get engine() { return AC ? 'webaudio' : music ? 'html' : 'none'; }, select: id => selectTrack(TRACKS.findIndex(t => t.id === id), false) });
 
 // ---------- input ----------
 const keys = {}, pressed = {};
@@ -194,14 +283,15 @@ const NOISE = [0, 1, 2, 3].map(() => { const c = document.createElement('canvas'
 
 // ---------- state ----------
 let state = 'title', paused = false, T = 0, time = 0, camX = 0, shake = 0, flashFx = 0, introT = 0, endT = 0, overT = 0;
-let diff = { enemySpeed: 1, aggro: 1, drawWindow: 1, fakeOut: 0.65, name: null }; // pay-to-play tier difficulty (free page: defaults)
-let hits = 0, player, hat, orbs, jars, bandits, parts, texts, flags, saved, jarsFreed, hearts, damaged, cheerD, checkpoint, sd, endStats, cheerMarks, hintJar, tumble;
+let diff = { enemySpeed: 1, aggro: 1, drawWindow: 1, fakeOut: 0.65, hearts: 3, name: null }; // pay-to-play tier difficulty (free page: defaults)
+let hits = 0, maxHearts = 3, player, hat, orbs, jars, bandits, parts, texts, flags, saved, jarsFreed, hearts, damaged, cheerD, checkpoint, sd, endStats, cheerMarks, hintJar, tumble;
 function startGame() {
   setPaused(false); if (window.SheriffRewards && window.SheriffRewards.onStart() === false) return;
-  const dd = window.SheriffRewards && window.SheriffRewards.difficulty; diff = Object.assign({ enemySpeed: 1, aggro: 1, drawWindow: 1, fakeOut: 0.65, name: null, mult: 1 }, dd || {});
+  const dd = window.SheriffRewards && window.SheriffRewards.difficulty; diff = Object.assign({ enemySpeed: 1, aggro: 1, drawWindow: 1, fakeOut: 0.65, hearts: 3, name: null, mult: 1 }, dd || {});
+  maxHearts = diff.hearts === 2 ? 2 : 3; // Marshal: 2 hearts; Deputy / Sheriff / free page: 3
   state = 'play'; time = 0; camX = 0; introT = 0; shake = 0; flashFx = 0;
   player = { x: 30, y: GY - 16, w: 12, h: 16, vx: 0, vy: 0, face: 1, onGround: true, coy: 0, jbuf: 0, inv: 0, lock: 0, flashCd: 0, anim: 0, dizzy: 0 };
-  hat = null; parts = []; texts = []; saved = 0; jarsFreed = 0; hearts = 3; hits = 0; damaged = false; cheerD = 0; cheerMarks = 0; hintJar = false;
+  hat = null; parts = []; texts = []; saved = 0; jarsFreed = 0; hearts = maxHearts; hits = 0; damaged = false; cheerD = 0; cheerMarks = 0; hintJar = false;
   orbs = ORB_POS.map(([x, y], i) => ({ x, y, got: false, c: SUNSET[i % SUNSET.length], ph: i * 0.7 }));
   jars = JAR_POS.map(([x, y], i) => ({ x, y, freed: false, i }));
   bandits = BAN_DEF.map(([a, b, y], i) => ({ x: (a + b) / 2, y, a, b, dir: i % 2 ? 1 : -1, stun: 0, gl: 0, anim: 0 }));
@@ -217,7 +307,7 @@ function damage(knock) {
   hearts--; hits++; damaged = true; p.inv = 1.5; shake = 0.35; play('hit', 0.7);
   burst(p.x + 6, p.y + 8, 10, ['#ffffff', '#9a9aa8', '#00ffff'], 90);
   if (knock) { p.vx = knock * 170; p.vy = -230; p.lock = 0.25; }
-  if (hearts <= 0) { state = 'over'; overT = 0; play('lose', 0.7); setMusic(false); if (window.SheriffRewards && window.SheriffRewards.onFail) window.SheriffRewards.onFail({ reason: 'died', balls: orbs.filter(o => o.got).length, time }); }
+  if (hearts <= 0) { state = 'over'; overT = 0; play('lose', 0.7); setMusic(false); if (window.SheriffRewards && window.SheriffRewards.onFail) window.SheriffRewards.onFail({ reason: 'died', balls: orbs.filter(o => o.got).length, saved, time, hits }); }
 }
 function collectOrb(o) { o.got = true; saved++; play('orb', 0.45); burst(o.x, o.y, 12, [o.c, '#fff', '#ffe29a'], 80, 50, 2, 0.6); addText(o.x, o.y - 8, '+1', o.c, 7, 0.8); }
 function stunBandit(b, d) { if (b.stun > 0.3) return; b.stun = d; play('stun', 0.5); burst(b.x, b.y - 12, 8, ['#ffe29a', '#ffffff'], 70, 0, 2, 0.5); addText(b.x, b.y - 26, 'STUNNED!', '#ffe29a', 7, 0.9); }
@@ -344,7 +434,7 @@ function newRound() { const s = sd; s.round++; s.ph = 'wait'; s.t = 0; const k =
 function roundResult(won, msg, sub) { const s = sd; s.ph = 'result'; s.t = 0; s.won = won; s.msg = msg; s.sub = sub; if (!won) { play('lose', 0.5); player.dizzy = 1.9; shake = 0.3; } }
 function toEnd() {
   state = 'end'; endT = 0;
-  endStats = { saved, total: TOTAL, jars: jarsFreed, time, damaged, stars: [saved >= TOTAL, !damaged, time <= 180], completed: true, bossDefeated: !!(sd && sd.pw >= 2), hits, balls: orbs.filter(o => o.got).length, ballsTotal: ORB_POS.length };
+  endStats = { saved, total: TOTAL, jars: jarsFreed, time, damaged, stars: [saved >= TOTAL, !damaged, time <= 180], completed: true, bossDefeated: !!(sd && sd.pw >= 2), hits, hearts, maxHearts, balls: orbs.filter(o => o.got).length, ballsTotal: ORB_POS.length };
   if (window.SheriffRewards) window.SheriffRewards.onEnd(endStats);
 }
 // ---------- drawing ----------
@@ -509,7 +599,7 @@ function drawPlayer() {
 }
 function drawHUD() {
   ctx.fillStyle = 'rgba(27,20,36,.55)'; ctx.fillRect(4, 4, 150, 30); ctx.fillRect(W / 2 - 78, 4, 156, 22); ctx.fillRect(W - 92, 4, 88, 30);
-  for (let i = 0; i < 3; i++) ctx.drawImage(i < hearts ? HEART : HEART0, 8 + i * 11, 8, 7 * 1.3, 6 * 1.3);
+  for (let i = 0; i < maxHearts; i++) ctx.drawImage(i < hearts ? HEART : HEART0, 8 + i * 11, 8, 7 * 1.3, 6 * 1.3);
   // colors
   ctx.fillStyle = SUNSET[(T * 4 | 0) % SUNSET.length]; ctx.beginPath(); ctx.arc(48, 12, 4, 0, 7); ctx.fill();
   txt(saved + '/' + TOTAL, 56, 12.5, 8, '#fff', 'left');
@@ -541,7 +631,7 @@ function drawShowdownUI() {
   txt(s.msg, W / 2, 62, sz, col, 'center', '#7d1f30');
   txt(s.sub, W / 2, 86, 8, '#fff');
   for (let i = 0; i < 2; i++) { ctx.fillStyle = i < s.pw ? '#ffd23f' : '#4a4256'; ctx.beginPath(); ctx.arc(W / 2 - 8 + i * 16, 13, 5, 0, 7); ctx.fill(); }
-  txt('DUEL', W / 2 - 40, 13, 7, '#ffd6ea'); for (let i = 0; i < 3; i++) ctx.drawImage(i < hearts ? HEART : HEART0, W / 2 + 26 + i * 10, 10);
+  txt('DUEL', W / 2 - 40, 13, 7, '#ffd6ea'); for (let i = 0; i < maxHearts; i++) ctx.drawImage(i < hearts ? HEART : HEART0, W / 2 + 26 + i * 10, 10);
   if (s.zap > 0) { for (let i = 0; i < 8; i++) { ctx.fillStyle = i % 2 ? 'rgba(0,255,255,.35)' : 'rgba(255,0,170,.35)'; ctx.fillRect(0, Math.random() * H, W, 2 + Math.random() * 8); } }
   if (s.ph === 'talk' || s.ph === 'wait') txt(isTouch ? 'Tap FLASH on the signal' : 'Press X (FLASH) on the signal', W / 2, H - 13, 7, '#a8d4ff');
 }
@@ -557,7 +647,7 @@ function drawEnd() {
   ctx.fillStyle = 'rgba(27,20,36,.72)'; ctx.fillRect(170, 26, 296, 214); ctx.fillStyle = '#ff9ec7'; ctx.fillRect(170, 26, 296, 2); ctx.fillRect(170, 238, 296, 2);
   txt('PIXEL GULCH SAVED!', 318, 46, 15, '#ffe29a', 'center', '#7d1f30');
   txt('The Glitch Gang fizzled out!', 318, 64, 7, '#ffd6ea');
-  const lines = [['Colors saved', e.saved + ' / ' + e.total], ['Jars freed', e.jars + ' / 3'], ['Time', fmtT(e.time)], ['Damage taken', e.damaged ? 'yes' : 'none!']];
+  const lines = [['Colors saved', e.saved + ' / ' + e.total], ['Jars freed', e.jars + ' / 3'], ['Time', fmtT(e.time)], ['Damage taken', e.damaged ? (e.hearts != null && e.maxHearts ? e.hearts + ' / ' + e.maxHearts + ' hearts left' : 'yes') : 'none!']];
   lines.forEach((l, i) => { if (endT > 0.4 + i * 0.25) { txt(l[0], 196, 86 + i * 15, 8, '#fff', 'left'); txt(l[1], 440, 86 + i * 15, 8, '#ffe29a', 'right'); } });
   const labels = ['ALL COLORS', 'NO DAMAGE', 'UNDER 3:00'];
   for (let i = 0; i < 3; i++) { const t0 = 2 + i * 0.5; const on = endT > t0; const pop = on ? Math.min(1, (endT - t0) * 5) : 0; const sz = 14 * (on ? (1 + 0.3 * Math.sin(Math.min(1, pop) * Math.PI)) : 1); const sx = 238 + i * 80; star(sx, 172, sz, on && e.stars[i] ? '#ffd23f' : '#4a4256'); txt(labels[i], sx, 194, 6, on && e.stars[i] ? '#ffe29a' : '#8a8098'); }
@@ -616,7 +706,7 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 // Production API: only what the pay-to-play client needs (start a paid run, stop a forfeited one, read the state).
-window.SheriffGame = Object.freeze({ get state() { return state; }, startGame() { startGame(); }, stop() { state = 'title'; setPaused(false); setMusic(false); } });
+window.SheriffGame = Object.freeze({ get state() { return state; }, startGame() { startGame(); }, snapshot() { return { balls: orbs ? orbs.filter(o => o.got).length : 0, saved: orbs ? saved : 0, time, hits }; }, stop() { state = 'title'; setPaused(false); setMusic(false); } });
 /*@DEBUG_HOOKS_START: local test builds only (SHERIFF_DEBUG=1). scripts/strip_debug.py removes this block from every published build. */
 window.__game = { get state() { return state; }, get paused() { return paused; }, get musicOn() { return AC ? !!musicSrc : !!music && !music.paused; }, get audio() { return AC ? 'webaudio:' + AC.state : snd ? 'html' : 'none'; }, get player() { return player; }, get saved() { return saved; }, get hearts() { return hearts; }, get jars() { return jarsFreed; }, get sd() { return sd; }, get diff() { return diff; }, startGame, press, release,
   debugWarp(x) { player.x = x; player.y = GY - 40; camX = clamp(x - 200, 0, LEVEL_W - W); }, stop() { state = 'title'; setPaused(false); setMusic(false); }, debugFinish() { toEnd(); }, debugBeatBoss() { startShowdown(); sd.pw = 2; sd.ph = 'win'; toEnd(); }, debugHit() { player.inv = 0; damage(0); }, get hits() { return hits; }, debugGive(n) { saved = Math.min(TOTAL, saved + n); }, debugBalls(n) { orbs.slice(0, n).forEach(o => { if (!o.got) { o.got = true; saved++; } }); }, debugDie() { player.inv = 0; hearts = 1; damage(0); } };

@@ -1,14 +1,16 @@
 // SheriffTournament v6 — Daily + Weekly Tournament Pots (server side). TESTNET.
 // Score (server-verified, deterministic, integer points):
-//   raw   = 100*orbs + (bossDefeated ? 5000 : 0) + (bossDefeated ? timeBonus : 0) - 250*hits
-//   timeBonus = 1500 if time <= 120 s; linear down to 0 at 300 s; 0 after 300 s
+//   raw   = 100*orbs + (bossDefeated ? 5000 : 0) + (bossDefeated ? timeBonus : 0) + cleanBonus - 500*hits
+//   orbs  = colors saved (30 orbs + 3 jars x 5 = up to 45)
+//   timeBonus = boss clear only: max(0, round((300 - timeSec) * 15)) -- every second faster under 5:00 adds 15 (no flat cap at 2:00)
+//   cleanBonus = 1000 if the boss was beaten with 0 hits
 //   score = floor(max(raw, 0) * mult / 100), mult = 100 Deputy / 150 Sheriff / 200 Marshal (difficulty multiplies POINTS only)
 const fs = require('fs'); const path = require('path'); const { ethers } = require('ethers'); const d = require('./dogeos'); const netmod = require('./network');
 const ART = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'v6', 'build', 'SheriffTournamentV6.json'), 'utf8'));
 const DEPLOY = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'v6', 'ops', 'tournament-v6-deployment.json'), 'utf8'));
 const POTS = [{ potType: 0, key: 'daily', name: 'Daily Pot', entryDoge: '1', length: 86400 }, { potType: 1, key: 'weekly', name: 'Weekly Pot', entryDoge: '5', length: 604800 }];
 const DIFFS = [{ difficulty: 0, name: 'Deputy', multX100: 100 }, { difficulty: 1, name: 'Sheriff', multX100: 150 }, { difficulty: 2, name: 'Marshal', multX100: 200 }];
-const SCORE = { perOrb: 100, bossBonus: 5000, maxTimeBonus: 1500, parTime: 120, zeroTime: 300, hitPenalty: 250, maxOrbs: 30, bossMinTimeSec: 60 };
+const SCORE = { perOrb: 100, bossBonus: 5000, timeBonusPerSec: 15, zeroTime: 300, cleanBonus: 1000, hitPenalty: 500, maxOrbs: 45, bossMinTimeSec: 60 };
 const TYPES = { Entry: [{ name: 'player', type: 'address' }, { name: 'potType', type: 'uint8' }, { name: 'roundId', type: 'uint64' }, { name: 'difficulty', type: 'uint8' },
   { name: 'flags', type: 'uint8' }, { name: 'region', type: 'bytes8' }, { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint64' }] };
 const region8 = s => ethers.zeroPadBytes(ethers.toUtf8Bytes(String(s || 'XX').slice(0, 8)), 8);
@@ -16,12 +18,13 @@ const err = code => Object.assign(new Error(code), { code });
 const doge = w => Number(BigInt(w) / 10n ** 12n) / 1e6;
 const lc = a => String(a).toLowerCase();
 
-function timeBonus(t) { if (t <= SCORE.parTime) return SCORE.maxTimeBonus; if (t >= SCORE.zeroTime) return 0; return Math.floor(SCORE.maxTimeBonus * (SCORE.zeroTime - t) / (SCORE.zeroTime - SCORE.parTime)); }
+function timeBonus(t) { return Math.max(0, Math.round((SCORE.zeroTime - t) * SCORE.timeBonusPerSec)); }
 function computeScore({ orbs, bossDefeated, timeSec, hits, difficulty }) {
   const tb = bossDefeated ? timeBonus(timeSec) : 0;
-  const raw = SCORE.perOrb * orbs + (bossDefeated ? SCORE.bossBonus : 0) + tb - SCORE.hitPenalty * hits;
+  const cb = bossDefeated && hits === 0 ? SCORE.cleanBonus : 0;
+  const raw = SCORE.perOrb * orbs + (bossDefeated ? SCORE.bossBonus : 0) + tb + cb - SCORE.hitPenalty * hits;
   const base = Math.max(raw, 0); const multX100 = DIFFS[difficulty].multX100;
-  return { score: Math.floor(base * multX100 / 100), base, multX100, breakdown: { orbs, orbPoints: SCORE.perOrb * orbs, bossDefeated: !!bossDefeated, bossBonus: bossDefeated ? SCORE.bossBonus : 0, timeSec, timeBonus: tb, hits, hitPenalty: SCORE.hitPenalty * hits, raw } };
+  return { score: Math.floor(base * multX100 / 100), base, multX100, breakdown: { orbs, orbPoints: SCORE.perOrb * orbs, bossDefeated: !!bossDefeated, bossBonus: bossDefeated ? SCORE.bossBonus : 0, timeSec, timeBonus: tb, cleanBonus: cb, hits, hitPenalty: SCORE.hitPenalty * hits, raw } };
 }
 /** Leaderboard order: higher score first; ties -> earlier submission; then wallet address (stable). */
 const cmp = (a, b) => b.score - a.score || a.at - b.at || (a.player < b.player ? -1 : 1);
