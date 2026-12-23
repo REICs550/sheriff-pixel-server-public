@@ -104,7 +104,11 @@ plCss.textContent = '.sppl{font:bold 12px "Courier New",monospace;color:#fff;bac
   + '#spPop{position:fixed;z-index:23;left:50%;transform:translateX(-50%);bottom:40px;width:200px;display:none}'
   + '#dwc .sppl button{display:block;width:100%;box-sizing:border-box;font:bold 12px "Courier New",monospace;text-align:left;background:#2a1a22;color:#fff;border:2px solid #5a5068;border-radius:6px;padding:5px 6px;margin:3px 0}'+ '#dwc .sppl button.on{border-color:#ffd23f;background:#3a2a4a;color:#ffe29a}'+ '#dwc .sppl button.spmute{text-align:center;font-size:11px;background:#ff7fae;color:#1b1424;border-color:#fff;margin-top:5px}'+ '#dwc .sppl h3{font-size:12px}'
   + '@media (max-width:560px){#spPlaylist{width:160px;font-size:11px;top:auto;bottom:max(8px,env(safe-area-inset-bottom));transform:none}#spPlaylist button{font-size:11px}#spSlot{flex:1 1 100%}}'
-  + '@media (max-height:420px){#spPlaylist{top:auto;bottom:6px;transform:none;width:170px}}';
+  + '@media (max-height:420px){#spPlaylist{top:auto;bottom:6px;transform:none;width:170px}}'
+  // phones / touch: the title / end-screen soundtrack menu sat in the bottom-right over the HAT / JUMP buttons;
+  // move it into the empty band above the game (portrait) or the top-left under the bug / settings buttons (landscape).
+  + '#touch.on ~ #spPlaylist{right:auto;left:50%;top:46px;bottom:auto;transform:translateX(-50%);width:230px}'
+  + '@media (orientation:landscape) and (max-height:500px){#touch.on ~ #spPlaylist{left:max(8px,env(safe-area-inset-left));top:44px;transform:none;width:180px}}';
 document.head.appendChild(plCss);
 const mk = (tag, id, cls) => { const e = document.createElement(tag); if (id) e.id = id; if (cls) e.className = cls; return e; };
 const plMenu = mk('div', 'spPlaylist', 'sppl'), plPop = mk('div', 'spPop', 'sppl'), plHud = mk('button', 'spHud');
@@ -135,7 +139,10 @@ addEventListener('pointerdown', e => { if (popOpen && !plPop.contains(e.target) 
 const isDappPage = () => !!document.getElementById('dw');
 function layoutPlaylistUI() {
   const playing = (state === 'play' || state === 'showdown');
-  plHud.style.display = playing ? 'block' : 'none';
+  // phones / touch screens: no floating track bar at the bottom (it sat between the thumb buttons);
+  // the soundtrack is switched from the Settings menu instead. Desktop keeps the bottom-center switcher.
+  const touchUI = !!(document.getElementById('touch') && document.getElementById('touch').classList.contains('on'));
+  plHud.style.display = playing && !touchUI ? 'block' : 'none';
   if (!playing) popOpen = false;
   plPop.style.display = playing && popOpen ? 'block' : 'none';
   if (isDappPage()) {
