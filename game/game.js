@@ -173,12 +173,30 @@ const hit = a => { const v = pressed[a]; pressed[a] = false; return !!v; };
 const touchEl = document.getElementById('touch');
 const isTouch = ('ontouchstart' in window) || matchMedia('(pointer:coarse)').matches || /[?&]touch=1/.test(location.search);
 if (isTouch) touchEl.classList.add('on');
+const tbHeld = []; // touch buttons currently held: { b, a, pid, tid } (release safety net below)
+const tbHas = (list, id) => { for (let i = 0; list && i < list.length; i++) if (list[i].identifier === id) return true; return false; };
+const tbRelease = h => { const i = tbHeld.indexOf(h); if (i >= 0) tbHeld.splice(i, 1); h.b.classList.remove('down'); release(h.a); release('start'); };
 document.querySelectorAll('.tb').forEach(b => {
   const a = b.dataset.a;
-  const dn = e => { e.preventDefault(); b.classList.add('down'); press(a); if (a !== 'pause') press('start'); try { b.setPointerCapture(e.pointerId); } catch (_) {} };
-  const up = e => { e.preventDefault(); b.classList.remove('down'); release(a); release('start'); };
+  const dn = e => { e.preventDefault(); b.classList.add('down'); press(a); if (a !== 'pause') press('start'); try { b.setPointerCapture(e.pointerId); } catch (_) {} tbHeld.push({ b, a, pid: e.pointerId, tid: null }); };
+  const up = e => { e.preventDefault(); const mine = tbHeld.filter(h => h.b === b && (h.pid === e.pointerId || tbHeld.filter(q => q.b === b).length === 1)); if (mine.length) mine.forEach(tbRelease); else if (!tbHeld.some(h => h.b === b)) { b.classList.remove('down'); release(a); release('start'); } };
   b.addEventListener('pointerdown', dn); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('lostpointercapture', up); b.addEventListener('contextmenu', e => e.preventDefault());
+  b.addEventListener('touchstart', e => { const h = tbHeld.filter(q => q.b === b && q.tid === null).pop(); if (h && e.changedTouches.length) h.tid = e.changedTouches[0].identifier; }, { passive: true });
 });
+// Safety net: if a button's pointerup/pointercancel never arrives (finger lifted off the button when capture
+// failed, touch interrupted by the system), release it from window-level pointer/touch end events.
+const tbPointerEnd = e => { tbHeld.filter(h => h.pid === e.pointerId).forEach(tbRelease); };
+addEventListener('pointerup', tbPointerEnd, true); addEventListener('pointercancel', tbPointerEnd, true);
+const tbTouchStart = e => {
+  // a new touch whose id matches a held button, or a held button whose touch is no longer on screen: its release was missed
+  tbHeld.slice().forEach(h => { if (h.tid !== null && (tbHas(e.changedTouches, h.tid) || !tbHas(e.touches, h.tid))) tbRelease(h); });
+};
+const tbTouchEnd = e => {
+  tbHeld.slice().forEach(h => { if (h.tid !== null && (tbHas(e.changedTouches, h.tid) || !tbHas(e.touches, h.tid))) tbRelease(h); });
+};
+addEventListener('touchstart', tbTouchStart, { capture: true, passive: true });
+addEventListener('touchend', tbTouchEnd, { capture: true, passive: true });
+addEventListener('touchcancel', tbTouchEnd, { capture: true, passive: true });
 cv.addEventListener('pointerdown', e => { unlock(); if (state === 'title' || state === 'end' || state === 'over') pressed.start = true; });
 const pauseEl = document.getElementById('pause');
 document.getElementById('resume').onclick = () => setPaused(false);
