@@ -1,7 +1,7 @@
 const express = require('express'); const path = require('path'); const fs = require('fs');
 const { createRewards } = require('./rewards');
 
-function createApp({ rewards, payer, arcade, geo, voucher, tournament, feedbackDir, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || 'https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787' } = {}) {
+function createApp({ rewards, payer, arcade, geo, voucher, tournament, feedbackDir, bountyChain, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || 'https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787' } = {}) {
   // TRUST_PROXY=1 = trust exactly one proxy hop. Behind the Pinggy tunnel the server's socket peer is the local ssh tunnel and Pinggy
   // APPENDS the real client IP as the last X-Forwarded-For entry (verified 2026-11-28: a client-sent "8.8.8.8" arrives as "8.8.8.8, <real ip>").
   // Express then uses that rightmost entry, so client-forged entries are ignored. Do not raise this above 1 unless another trusted hop is added.
@@ -75,7 +75,7 @@ function createApp({ rewards, payer, arcade, geo, voucher, tournament, feedbackD
     try { res.json({ ok: true, ...(await arcade.refund(String(req.body.runId))) }); } catch (e) { res.status(500).json({ ok: false, error: (e.shortMessage || e.message || '').slice(0, 160) }); } });
   // Player bug reports / feedback: POST /api/feedback (public, rate-limited) logs to DATA_DIR/bug-reports.json for Eric to review;
   // GET /api/admin/feedback (ADMIN_TOKEN) lists them. Reports are never applied automatically.
-  require('./feedback').mountFeedback(app, { admin, dataDir: feedbackDir });
+  require('./feedback').mountFeedback(app, { admin, dataDir: feedbackDir, bountyChain });
   app.post('/admin/mode', admin, (req, res) => { if (!['immediate', 'batch', 'manual'].includes(req.body?.mode)) return res.status(400).end(); rewards.setMode(req.body.mode); res.json({ mode: req.body.mode }); });
   return app;
 }

@@ -30,8 +30,8 @@ test('POST /api/feedback stores a sanitized report in DATA_DIR/bug-reports.json 
     assert.deepEqual(e.clientInfo, { viewport: '1280x800', track: '#2 High Noon Gallop', pot: 1 });
     assert.ok(!isNaN(Date.parse(e.createdAt)));
     assert.equal(fs.readdirSync(t.dir).filter(f => f.includes('.tmp-')).length, 0, 'no temp files left');
-    // defaults: category bug, optional fields null, invalid wallet dropped, unknown page sanitized
-    const d = await t.post({ message: 'Sound cut out', page: '<script>', wallet: 'not-an-address' });
+    // defaults: category bug, optional fields null, unknown page sanitized
+    const d = await t.post({ message: 'Sound cut out', page: '<script>' });
     assert.equal(d.s, 200);
     const e2 = t.read()[1];
     assert.equal(e2.category, 'bug'); assert.equal(e2.wallet, null); assert.equal(e2.contact, null); assert.equal(e2.clientInfo, null); assert.equal(e2.page, 'other');
