@@ -115,17 +115,39 @@
   ['keydown', 'keyup', 'pointerdown', 'touchstart'].forEach(ev => ui.addEventListener(ev, e => e.stopPropagation()));
 
   const rpc = (method, params = []) => eth.request({ method, params });
-  function isUserCancel(e) { if (!e) return false; const c = e.code; if (c === 4001 || c === '4001' || c === -1 || c === '-1') return true; return /reject|denied|cancel/i.test(e.message || ''); }
+  function rawErrMsg(e) {
+    if (!e) return '';
+    if (typeof e === 'string') return e;
+    const nested = (e.info && e.info.error && ((e.info.error.data && e.info.error.data.message) || e.info.error.message))
+      || (e.error && ((e.error.data && e.error.data.message) || e.error.message))
+      || (e.data && e.data.message)
+      || e.reason || e.shortMessage || e.message || e.code;
+    return String(nested || e);
+  }
+  function isUserCancel(e) {
+    if (!e) return false;
+    const codes = [e.code, e.info && e.info.error && e.info.error.code, e.error && e.error.code];
+    if (codes.some(c => c === 4001 || c === '4001' || c === -1 || c === '-1' || c === 'ACTION_REJECTED')) return true;
+    return /reject|denied|cancel/i.test(rawErrMsg(e));
+  }
   async function refreshAccount() { if (!eth) return; try { const a = await rpc('eth_accounts'); const next = (a && a[0]) || null; if (String(next || '').toLowerCase() !== String(account || '').toLowerCase()) account = next; } catch {} }
   const REASON = { terms_required: 'Please accept the current Terms first.', paused: 'Tournament entries are paused by the operator.', region_blocked: 'Paid play isn\'t available in your region.', daily_entry_limit: 'Daily entry limit reached for this wallet — come back tomorrow.',
-    round_closed: 'That round is already closed.', entry_finished: 'This entry was already scored.', entry_not_found: 'Entry not found on-chain yet — try again in a few seconds.', unreachable: 'Rewards server unreachable.' };
+    round_closed: 'That round is already closed.', entry_finished: 'This entry was already scored.', entry_not_found: 'Entry not found on-chain yet — try again in a few seconds.', unreachable: 'Rewards server unreachable.',
+    rpc_error: 'DogeOS testnet RPC hiccup — please try again in a moment.', server_error: 'Tournament server hiccup — please try again in a moment.', UNKNOWN_ERROR: 'Network hiccup with DogeOS testnet — please try again in a moment.',
+    bad_pot: 'Invalid pot selected — reload the page.', bad_difficulty: 'Invalid difficulty selected — reload the page.', bad_address: 'Wallet address looks invalid — reconnect your wallet.',
+    entry_not_confirmed: 'Entry transaction is not confirmed on-chain yet.', entry_wrong_player: 'That entry belongs to a different wallet.' };
   function errText(e) {
     if (isUserCancel(e)) return 'Transaction rejected in wallet — no DOGE was spent.';
-    const m = (e && (e.data && e.data.message || e.message)) || String(e);
-    if (/^elig:/.test(m)) return esc(REASON[m.slice(5)] || m.slice(5)) + ' (no DOGE spent)';
+    const m = rawErrMsg(e);
+    if (/^lowbal:/.test(m)) { const [, have, need] = m.split(':'); return 'Not enough test DOGE (you have ' + esc(have) + ', need ' + esc(need) + ' + gas). <a href="' + FAUCET + '" target="_blank" rel="noopener">Get test DOGE from the faucet</a>.'; }
+    if (/^elig:/.test(m)) { const k = m.slice(5); return esc(REASON[k] || (/^UNKNOWN_ERROR$/i.test(k) ? REASON.UNKNOWN_ERROR : k)) + ' (no DOGE spent)'; }
     if (/self limit/.test(m)) return 'You reached the daily limit you set for yourself (no DOGE spent).';
-    if (/insufficient funds/i.test(m)) return 'Not enough test DOGE for the entry fee and gas. <a href="' + FAUCET + '" target="_blank" rel="noopener">Get test DOGE from the faucet</a>.';
-    if (/paused/.test(m)) return 'Tournament entries are paused by the operator.';
+    if (/insufficient funds|exceeds balance/i.test(m)) return 'Not enough test DOGE for the entry fee and gas. <a href="' + FAUCET + '" target="_blank" rel="noopener">Get test DOGE from the faucet</a>.';
+    if (/wrong network|chain mismatch|unsupported chain|switch.*chain/i.test(m)) return 'Please switch your wallet to DogeOS Chikyu testnet (no DOGE spent).';
+    if (/nonce/i.test(m)) return 'Wallet transaction nonce is out of sync — wait a moment and try again (no DOGE spent).';
+    if (/paused/i.test(m)) return 'Tournament entries are paused by the operator.';
+    if (/execution reverted|transaction reverted/i.test(m)) return 'Transaction reverted on-chain — refresh and try again.';
+    if (/UNKNOWN_ERROR|could not coalesce|network error|failed to fetch|timed? ?out/i.test(m)) return 'Network hiccup with DogeOS testnet — please try again in a moment (no DOGE spent).';
     return esc(m.slice(0, 160));
   }
   async function ensureChain() {
@@ -266,7 +288,9 @@
       const selfLim = ls.get(SELF_KEY); if (selfLim && selfCount() >= selfLim) throw new Error('self limit');
       if (!T) { await loadT(); if (!T) throw new Error('elig:unreachable'); }
       const fee = BigInt(POTS[potSel].fee) * 10n ** 18n;
-      if ((await balance()) < fee) throw new Error('insufficient funds');
+      const gasBuf = 2n * 10n ** 15n;
+      const curBal = await balance();
+      if (curBal < fee + gasBuf) throw new Error('lowbal:' + fmt(curBal) + ':' + POTS[potSel].fee);
       let v = null; try { v = await post('/api/tournament/enter-voucher', { player: account, potType: potSel, difficulty: diffSel, ageConfirmed: true, termsVersion: TERMS_V }); } catch {}
       if (!v) throw new Error('elig:unreachable'); if (!v.ok) throw new Error('elig:' + v.error);
       if (String(v.player).toLowerCase() !== account.toLowerCase() || v.potType !== potSel || v.difficulty !== diffSel || String(v.contract).toLowerCase() !== CONTRACT) throw new Error('Entry pass mismatch — reload the page.');

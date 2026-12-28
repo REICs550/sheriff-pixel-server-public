@@ -14,7 +14,7 @@ const SCORE = { perOrb: 100, bossBonus: 5000, timeBonusPerSec: 15, zeroTime: 300
 const TYPES = { Entry: [{ name: 'player', type: 'address' }, { name: 'potType', type: 'uint8' }, { name: 'roundId', type: 'uint64' }, { name: 'difficulty', type: 'uint8' },
   { name: 'flags', type: 'uint8' }, { name: 'region', type: 'bytes8' }, { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint64' }] };
 const region8 = s => ethers.zeroPadBytes(ethers.toUtf8Bytes(String(s || 'XX').slice(0, 8)), 8);
-const err = code => Object.assign(new Error(code), { code });
+const err = code => Object.assign(new Error(code), { code, appError: true });
 const doge = w => Number(BigInt(w) / 10n ** 12n) / 1e6;
 const lc = a => String(a).toLowerCase();
 
@@ -55,14 +55,27 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
   }
   const pub = x => ({ rank: x.rank, player: x.player, score: x.score, difficulty: x.difficulty, difficultyName: x.difficulty == null ? null : DIFFS[x.difficulty].name, entries: x.entries, scored: x.scored, at: x.at });
 
-  async function syncEntries() { // index Entered events so every paid entry is known even if the player's browser never called /start
+  const MAX_LOG_RANGE = 9000; // DogeOS Chikyu RPC enforces a 10,000-block max range on eth_getLogs
+  let syncInflight = null;
+  async function _syncEntries() { // index Entered events so every paid entry is known even if the player's browser never called /start
     await d.assertChain(provider);
     const latest = await provider.getBlockNumber();
     let from = st.lastBlock ? st.lastBlock + 1 : DEPLOY().block;
     const ev = read.interface.getEvent('Entered');
+    let chunk = MAX_LOG_RANGE;
     while (from <= latest) {
-      const to = Math.min(latest, from + 49999);
-      const logs = await provider.getLogs({ address, topics: [ev.topicHash], fromBlock: from, toBlock: to });
+      const to = Math.min(latest, from + chunk - 1);
+      let logs;
+      try {
+        logs = await provider.getLogs({ address, topics: [ev.topicHash], fromBlock: from, toBlock: to });
+      } catch (e) {
+        const msg = String((e && (e.info && e.info.error && e.info.error.message || e.error && e.error.message || e.shortMessage || e.message)) || e);
+        if (/max block range|block range|too many|limit exceeded/i.test(msg) && chunk > 500) {
+          chunk = Math.max(500, Math.floor(chunk / 2));
+          continue;
+        }
+        throw e;
+      }
       for (const l of logs) {
         const a = read.interface.parseLog(l).args; const p = Number(a.potType), r = Number(a.roundId), player = lc(a.player), id = a.entryId.toString();
         if (st.entries[id]) continue;
@@ -72,9 +85,15 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
         const pl = (R.players[player] ||= { entries: 0, paidWei: '0', firstAt: blk.timestamp * 1000, best: null });
         pl.entries++; pl.paidWei = (BigInt(pl.paidWei) + a.amount).toString(); pl.firstAt = Math.min(pl.firstAt, blk.timestamp * 1000);
       }
+      st.lastBlock = to; persist();
       from = to + 1;
     }
-    st.lastBlock = latest; persist();
+    if (st.lastBlock !== latest) { st.lastBlock = latest; persist(); }
+  }
+  function syncEntries() {
+    if (syncInflight) return syncInflight;
+    syncInflight = _syncEntries().finally(() => { syncInflight = null; });
+    return syncInflight;
   }
 
   async function potInfo(p, t, wallet) {
@@ -217,7 +236,7 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
 }
 
 function mountTournament(app, T, { rewards, geoCheck }) {
-  const fail = (res, e) => res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' });
+  const fail = (res, e) => { if (e && e.appError && e.code) return res.status(400).json({ ok: false, error: e.code }); console.error(new Date().toISOString() + ' tournament api error:', e && (e.shortMessage || e.message || e)); return res.status(500).json({ ok: false, error: 'rpc_error' }); };
   app.get('/api/tournaments', async (req, res) => { try { const w = req.query.wallet ? String(req.query.wallet) : null; if (w && !ethers.isAddress(w)) return res.status(400).json({ ok: false, error: 'bad_address' }); res.json(await T.overview(w)); } catch (e) { fail(res, e); } });
   app.post('/api/tournament/enter-voucher', async (req, res) => { try { res.json({ ok: true, ...(await T.enterVoucher(req.body || {}, await geoCheck(req))) }); } catch (e) { fail(res, e); } });
   app.post('/api/tournament/start', async (req, res) => { try { res.json({ ok: true, ...(await T.start(req.body || {}, await geoCheck(req))) }); } catch (e) { fail(res, e); } });
