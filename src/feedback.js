@@ -189,10 +189,13 @@ function createDefaultBountyChain() {
     async send({ to, amountDoge }) {
       const chainId = (await getProvider().getNetwork()).chainId;
       if (BigInt(chainId) !== TESTNET_CHAIN_ID) throw new Error('wrong_chain');
-      const tx = await getSigner().sendTransaction({ to, value: dogeToWei(amountDoge), chainId });
-      const rc = await tx.wait(1, 120000);
-      if (rc && rc.status !== 1) throw new Error('tx reverted ' + tx.hash);
-      return { txHash: tx.hash };
+      // Shared Resolver queue: waits for any in-flight v6 finalizeRound (same Resolver wallet) to be mined before taking a nonce.
+      return require('./resolver-queue').sharedResolverQueue.run(async () => {
+        const tx = await getSigner().sendTransaction({ to, value: dogeToWei(amountDoge), chainId });
+        const rc = await tx.wait(1, 120000);
+        if (rc && rc.status !== 1) throw new Error('tx reverted ' + tx.hash);
+        return { txHash: tx.hash };
+      });
     },
     explorerTx(hash) {
       const net = netmod.loadNetwork();

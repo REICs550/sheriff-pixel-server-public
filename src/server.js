@@ -109,7 +109,10 @@ if (require.main === module) {
   const tournament = backend === 'dogeos' && net.isTestnet && process.env.TOURNAMENT !== '0' && require('fs').existsSync(require('path').join(__dirname, '..', 'v6', 'ops', 'tournament-v6-deployment.json')) ? require('./tournament').createTournament({ net, rewards }) : undefined;
   const app = createApp({ rewards, payer, arcade, geo, voucher, tournament, network, feedbackDir: DATA });
   if (tournament && process.env.FINALIZER !== '0') { setTimeout(() => tournament.finalizeDue(), 20000).unref(); setInterval(() => tournament.finalizeDue(), +(process.env.FINALIZE_INTERVAL_MS || 60000)).unref(); }
-  if (arcade && arcade.sweepStale && process.env.SWEEP !== '0') { // resolver housekeeping: expire stale open runs (see src/arcade-v5.js)
+  // Legacy v5 sweep: while the v6 tournament is active the pay-to-play page no longer uses v5, so the 5-minute v5 sweepStale loop is OFF by
+  // default (it shares the Resolver wallet). Opt back in with SWEEP=1. Without v6, the old default applies (on unless SWEEP=0). Never sends v5 txs when off.
+  const sweepEnabled = !!tournament ? process.env.SWEEP === '1' : process.env.SWEEP !== '0';
+  if (arcade && arcade.sweepStale && sweepEnabled) { // resolver housekeeping: expire stale open runs (see src/arcade-v5.js)
     let from = 1, busy = false; const tick = async () => { if (busy) return; busy = true;
       try { from = (await arcade.sweepStale(from, m => console.log(new Date().toISOString() + ' sweeper: ' + m))).next; } catch (e) { console.error(new Date().toISOString() + ' sweeper error: ' + (e.shortMessage || e.message)); } finally { busy = false; } };
     setTimeout(tick, 15000).unref(); setInterval(tick, +(process.env.SWEEP_INTERVAL_MS || 300000)).unref(); }

@@ -182,7 +182,7 @@
     if (tInflight) return tInflight;
     tInflight = (async () => {
       try { await apiReady; const j = await fetch(API + '/api/tournaments' + (account ? '?wallet=' + account : ''), { headers: { 'X-Pinggy-No-Screen': '1' } }).then(r => r.json());
-        if (j && j.ok) { T = j; tOffline = false; if (j.contract) T.contract = j.contract; } else tOffline = true; }
+        if (j && j.ok) { T = j; tOffline = false; if (j.contract) T.contract = j.contract; T._skew = Math.floor(Date.now() / 1000) - Number(T.chainNow); } else tOffline = true; }
       catch { tOffline = true; }
       renderPots(); renderClaim();
     })();
@@ -190,7 +190,7 @@
   }
   setInterval(() => { if (!run && !busy) loadT(); tick(); }, 30000);
   setInterval(tick, 1000);
-  function tick() { document.querySelectorAll('[data-end]').forEach(el => { const s = Math.max(0, +el.dataset.end - Math.floor(Date.now() / 1000) - (T ? Math.floor(Date.now() / 1000) - T.chainNow - (T._skew || 0) : 0)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; el.textContent = (d ? d + 'd ' : '') + String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0'); }); }
+  function tick() { document.querySelectorAll('[data-end]').forEach(el => { const s = Math.max(0, +el.dataset.end - (Math.floor(Date.now() / 1000) - ((T && T._skew) || 0))); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; el.textContent = (d ? d + 'd ' : '') + String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0'); }); }
   const cd = end => '<span data-end="' + end + '">…</span>';
   function lbTable(pot) {
     const rows = (pot.leaderboard || []);
@@ -315,7 +315,13 @@
   }
   async function beginRun() {
     result = null; run.session = null;
-    for (let i = 0; i < 4 && !run.session; i++) { try { const s = await post('/api/tournament/start', { player: account, entryId: run.entryId, txHash: run.txHash, ageConfirmed: true, termsVersion: TERMS_V }); if (s.ok) run.session = s; else { say('Entry not accepted: ' + esc(REASON[s.error] || s.error), true); if (s.error === 'entry_finished') { ls.set(PEND_KEY, null); run = null; return; } break; } } catch { apiReady = refreshApi(); await new Promise(r => setTimeout(r, 2000)); } }
+    let startErr = null;
+    for (let i = 0; i < 4 && !run.session; i++) { try { const s = await post('/api/tournament/start', { player: account, entryId: run.entryId, txHash: run.txHash, ageConfirmed: true, termsVersion: TERMS_V }); if (s.ok) run.session = s; else { startErr = s.error; if (s.error === 'entry_finished') { say('Entry not accepted: ' + esc(REASON[s.error] || s.error), true); ls.set(PEND_KEY, null); run = null; return; } break; } } catch { apiReady = refreshApi(); await new Promise(r => setTimeout(r, 2000)); } }
+    if (!run.session) { // never start a paid run without a server session: its score would be rejected (time_mismatch). Keep the paid entry so it can be retried.
+      ls.set(PEND_KEY, run); run = null; ui.className = '';
+      say('Your entry is paid ✔, but the run couldn\'t be started yet' + (startErr ? ' (' + esc(REASON[startErr] || startErr) + ')' : ' (tournament server unreachable)') + '. No extra DOGE is needed — press <b>Play this entry</b> to retry.', true);
+      await render(); return;
+    }
     say('Paid ✔ — go, Sheriff!'); ui.className = 'mini'; await render(); window.SheriffGame && window.SheriffGame.startGame();
   }
   let finishing = false, lastStats = null, panelHidden = false;

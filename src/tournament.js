@@ -29,7 +29,8 @@ function computeScore({ orbs, bossDefeated, timeSec, hits, difficulty }) {
 /** Leaderboard order: higher score first; ties -> earlier submission; then wallet address (stable). */
 const cmp = (a, b) => b.score - a.score || a.at - b.at || (a.player < b.player ? -1 : 1);
 
-function createTournament({ net = netmod.loadNetwork(), rewards, provider, resolverSigner, voucherKeyFile, statePath, address, log = m => console.log(new Date().toISOString() + ' tournament: ' + m), now = () => Date.now() } = {}) {
+const FINALIZE_GRACE_SEC = 300; // wait 5 min after roundEnd so runs started just before the round ended can still be submitted
+function createTournament({ net = netmod.loadNetwork(), rewards, provider, resolverSigner, voucherKeyFile, statePath, address, txQueue = require('./resolver-queue').sharedResolverQueue, finalizeGraceSec = FINALIZE_GRACE_SEC, log = m => console.log(new Date().toISOString() + ' tournament: ' + m), now = () => Date.now() } = {}) {
   provider ||= new ethers.JsonRpcProvider(net.rpcUrl || d.RPC);
   address ||= process.env.TOURNAMENT_ADDRESS || DEPLOY().address;
   const abi = ART().abi;
@@ -55,6 +56,14 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
   }
   const pub = x => ({ rank: x.rank, player: x.player, score: x.score, difficulty: x.difficulty, difficultyName: x.difficulty == null ? null : DIFFS[x.difficulty].name, entries: x.entries, scored: x.scored, at: x.at });
 
+  // Block timestamps cached by block number (bounded, oldest evicted) so several Entered logs in one block cost one getBlock.
+  const BLOCK_TS_CACHE_MAX = 2000; const blockTsCache = new Map();
+  async function blockTimestamp(n) {
+    const k = Number(n); if (blockTsCache.has(k)) return blockTsCache.get(k);
+    const ts = (await provider.getBlock(k)).timestamp;
+    blockTsCache.set(k, ts); if (blockTsCache.size > BLOCK_TS_CACHE_MAX) blockTsCache.delete(blockTsCache.keys().next().value);
+    return ts;
+  }
   const MAX_LOG_RANGE = 9000; // DogeOS Chikyu RPC enforces a 10,000-block max range on eth_getLogs
   let syncInflight = null;
   async function _syncEntries() { // index Entered events so every paid entry is known even if the player's browser never called /start
@@ -79,11 +88,11 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
       for (const l of logs) {
         const a = read.interface.parseLog(l).args; const p = Number(a.potType), r = Number(a.roundId), player = lc(a.player), id = a.entryId.toString();
         if (st.entries[id]) continue;
-        const blk = await provider.getBlock(l.blockNumber);
-        st.entries[id] = { entryId: id, potType: p, roundId: r, player, difficulty: Number(a.difficulty), amountWei: a.amount.toString(), txHash: l.transactionHash, block: l.blockNumber, enteredAt: blk.timestamp * 1000, startedAt: null, finished: null };
+        const ts = await blockTimestamp(l.blockNumber);
+        st.entries[id] = { entryId: id, potType: p, roundId: r, player, difficulty: Number(a.difficulty), amountWei: a.amount.toString(), txHash: l.transactionHash, block: l.blockNumber, enteredAt: ts * 1000, startedAt: null, finished: null };
         const R = roundOf(p, r); R.entries++;
-        const pl = (R.players[player] ||= { entries: 0, paidWei: '0', firstAt: blk.timestamp * 1000, best: null });
-        pl.entries++; pl.paidWei = (BigInt(pl.paidWei) + a.amount).toString(); pl.firstAt = Math.min(pl.firstAt, blk.timestamp * 1000);
+        const pl = (R.players[player] ||= { entries: 0, paidWei: '0', firstAt: ts * 1000, best: null });
+        pl.entries++; pl.paidWei = (BigInt(pl.paidWei) + a.amount).toString(); pl.firstAt = Math.min(pl.firstAt, ts * 1000);
       }
       st.lastBlock = to; persist();
       from = to + 1;
@@ -96,11 +105,11 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
     return syncInflight;
   }
 
-  async function potInfo(p, t, wallet) {
+  async function potInfo(p, t, wallet, paused) {
     const r = curRound(p, t); const g = await read.getRound(p, r); const lb = leaderboard(p, r);
     const out = { potType: p, key: POTS[p].key, name: POTS[p].name, entryFeeWei: ethers.parseEther(POTS[p].entryDoge).toString(), entryFeeDoge: POTS[p].entryDoge,
       roundId: r, roundStart: r * POTS[p].length, roundEnd: roundEnd(p, r), potWei: g.pot.toString(), potDoge: doge(g.pot), prizeDoge: doge(g.pot * 9500n / 10000n),
-      uniquePlayers: Number(g.uniquePlayers), totalEntries: Number(g.totalEntries), paused: await read.paused(),
+      uniquePlayers: Number(g.uniquePlayers), totalEntries: Number(g.totalEntries), paused,
       leaderboard: lb.slice(0, 10).map(pub), scoredPlayers: lb.filter(x => x.scored).length };
     const n = Number(g.uniquePlayers); const [, pays] = await read.previewSplit(g.pot, n);
     out.projectedPayoutsDoge = pays.map(doge); out.split = n <= 1 ? 'single player: 100% refund' : n === 2 ? '62.5% / 37.5% of 95%' : '50% / 30% / 20% of 95%';
@@ -114,8 +123,8 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
   }
   async function overview(wallet) {
     await syncEntries().catch(e => log('sync failed: ' + (e.shortMessage || e.message)));
-    const t = await chainNow();
-    const pots = [await potInfo(0, t, wallet), await potInfo(1, t, wallet)];
+    const [t, paused] = await Promise.all([chainNow(), read.paused()]); // paused read once per request, not once per pot
+    const pots = await Promise.all([potInfo(0, t, wallet, paused), potInfo(1, t, wallet, paused)]);
     const out = { ok: true, mode: 'tournament', version: 6, contract: address, chainNow: t, pots, recent: recentFinalized(), difficulties: DIFFS, scoreRules: SCORE,
       houseFeeBps: 500, termsVersion: rewards.cfg.termsVersion };
     if (wallet && ethers.isAddress(wallet)) { const c = await read.claimable(ethers.getAddress(wallet)); out.claimableWei = c.toString(); out.claimableDoge = doge(c);
@@ -140,26 +149,47 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
     // entries already paid today count toward the responsible-play cap (voucher issues are reserved for 10 min)
     const limit = rewards.cfg.arcadeEntriesPerAddressDaily || 0; const dayStart = Math.floor(now() / 86400000) * 86400000;
     const paidToday = Object.values(st.entries).filter(x => x.player === lc(player) && x.enteredAt >= dayStart).length;
-    const pend = (st.vouchers[lc(player)] || []).filter(v => v.exp * 1000 > now() && v.day === dayStart).length;
+    const nonce = BigInt(await read.voucherNonce(player));
+    // A voucher already paid on-chain is no longer pending: paying consumed its nonce, so any stored voucher whose nonce is below
+    // the wallet's current on-chain voucherNonce was used and must not be counted again on top of paidToday (was double-counted for 10 min).
+    const isPending = v => v.exp * 1000 > now() && v.day === dayStart && !(v.nonce != null && BigInt(v.nonce) < nonce);
+    const pend = (st.vouchers[lc(player)] || []).filter(isPending).length;
     if (limit && paidToday + pend >= limit) throw err('daily_entry_limit');
     const t = await chainNow(); const roundId = curRound(potType, t);
-    const nonce = BigInt(await read.voucherNonce(player)); const deadline = t + 600; const flags = 3; const region = region8((geo && (geo.region || geo.country)) || 'XX');
+    const deadline = t + 600; const flags = 3; const region = region8((geo && (geo.region || geo.country)) || 'XX');
     const sig = await voucherWallet.signTypedData(domain, TYPES, { player, potType, roundId, difficulty, flags, region, nonce, deadline });
-    (st.vouchers[lc(player)] ||= []).push({ exp: deadline, day: dayStart }); st.vouchers[lc(player)] = st.vouchers[lc(player)].slice(-50); persist();
+    st.vouchers[lc(player)] = (st.vouchers[lc(player)] || []).filter(v => v.exp * 1000 > now() && !(v.nonce != null && BigInt(v.nonce) < nonce)); // drop expired + already-paid vouchers
+    st.vouchers[lc(player)].push({ exp: deadline, day: dayStart, nonce: nonce.toString() }); st.vouchers[lc(player)] = st.vouchers[lc(player)].slice(-50); persist();
     return { player, potType, roundId, difficulty, nonce: nonce.toString(), deadline, flags, region, sig, feeWei: ethers.parseEther(POTS[potType].entryDoge).toString(), contract: address, chainId: Number(net.chainId), entriesToday: paidToday, entryLimit: limit };
   }
 
-  async function findEntry({ entryId, txHash, player }) {
-    await syncEntries();
+  const lookupEntry = ({ entryId, txHash }) => {
     let e = entryId != null ? st.entries[String(entryId)] : null;
     if (!e && txHash) e = Object.values(st.entries).find(x => lc(x.txHash) === lc(txHash));
-    if (!e && txHash && /^0x[0-9a-fA-F]{64}$/.test(txHash)) { // fresh tx: verify receipt directly
+    return e;
+  };
+  // Sync until the index has scanned at least through targetBlock. syncEntries() may hand back a scan that STARTED before the
+  // entry's block existed (shared in-flight sync); when that finishes short of targetBlock, run another scan instead of giving up.
+  async function syncThrough(targetBlock) {
+    for (let i = 0; i < 6; i++) {
+      await syncEntries();
+      if (st.lastBlock != null && st.lastBlock >= targetBlock) return;
+      // The scan we joined may have read a block number cached up to 250 ms earlier (ethers cacheTimeout); pause so the next scan sees the entry's block.
+      await new Promise(r => setTimeout(r, 300));
+    }
+  }
+  async function findEntry({ entryId, txHash, player }) {
+    await syncEntries();
+    let e = lookupEntry({ entryId, txHash });
+    if (!e && txHash && /^0x[0-9a-fA-F]{64}$/.test(txHash)) { // fresh tx: verify receipt directly, then catch the index up to its block
       const rc = await provider.getTransactionReceipt(txHash); if (!rc || rc.status !== 1) throw err('entry_not_confirmed');
-      await syncEntries(); e = Object.values(st.entries).find(x => lc(x.txHash) === lc(txHash));
+      if (rc.to && lc(rc.to) !== lc(address)) throw err('entry_not_confirmed');
+      await syncThrough(Number(rc.blockNumber)); e = lookupEntry({ entryId, txHash });
     }
     if (!e) throw err('entry_not_found');
     if (e.player !== lc(player)) throw err('entry_wrong_player');
-    const rc = await provider.getTransactionReceipt(e.txHash); if (!rc || rc.status !== 1 || lc(rc.to) !== lc(address)) throw err('entry_not_confirmed');
+    // Entries are only indexed from this contract's own Entered logs, so an indexed entry is already a confirmed contract entry:
+    // no second getTransactionReceipt round-trip needed.
     return e;
   }
 
@@ -212,7 +242,7 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
       const t = await chainNow();
       for (const R of Object.values(st.rounds)) {
         const end = roundEnd(R.potType, R.roundId); const key = rk(R.potType, R.roundId);
-        if (t < end || st.finalized[key]) continue;
+        if (t < end + finalizeGraceSec || st.finalized[key]) continue; // 5-minute grace: let runs in progress at roundEnd finish + submit
         const g = await read.getRound(R.potType, R.roundId);
         if (g.finalized || g.refunding) { if (g.finalized && !st.finalized[key]) { st.finalized[key] = { potType: R.potType, roundId: R.roundId, roundEnd: end, potDoge: doge(g.pot), external: true, winners: [] }; persist(); } continue; }
         if (t >= end + 3 * 86400) { log('round ' + key + ' past refund grace and unfinalized; leaving refunds to players'); continue; }
@@ -220,8 +250,11 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
         const winners = lb.slice(0, k);
         if (winners.length !== k) { log('round ' + key + ': leaderboard has ' + winners.length + ' of ' + k + ' players; retrying later'); continue; }
         await d.assertChain(provider);
-        const tx = await write.finalizeRound(R.potType, R.roundId, winners.map(w => ethers.getAddress(w.player)), winners.map(w => BigInt(w.score)));
-        const rc = await tx.wait(1, 120000); if (!rc || rc.status !== 1) throw new Error('finalize reverted ' + tx.hash);
+        const rc = await txQueue.run(async () => { // shared Resolver queue: never collide with bug-bounty payout nonces
+          const tx = await write.finalizeRound(R.potType, R.roundId, winners.map(w => ethers.getAddress(w.player)), winners.map(w => BigInt(w.score)));
+          return tx.wait(1, 120000);
+        });
+        const tx = { hash: rc.hash || rc.transactionHash }; if (!rc || rc.status !== 1) throw new Error('finalize reverted ' + tx.hash);
         let fee = 0n, payouts = [];
         for (const l of rc.logs) { try { const x = read.interface.parseLog(l); if (x && x.name === 'RoundFinalized') { fee = x.args.fee; payouts = [...x.args.payouts]; } } catch {} }
         st.finalized[key] = { potType: R.potType, roundId: R.roundId, name: POTS[R.potType].name, roundEnd: end, potWei: g.pot.toString(), potDoge: doge(g.pot), feeDoge: doge(fee), uniquePlayers: Number(g.uniquePlayers), totalEntries: Number(g.totalEntries),
