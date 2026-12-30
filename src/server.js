@@ -1,7 +1,7 @@
 const express = require('express'); const path = require('path'); const fs = require('fs');
 const { createRewards } = require('./rewards');
 
-function createApp({ rewards, payer, arcade, geo, voucher, tournament, feedbackDir, bountyChain, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || 'https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787' } = {}) {
+function createApp({ githubState, rewards, payer, arcade, geo, voucher, tournament, feedbackDir, bountyChain, network = 'dogecoin-testnet', adminToken = process.env.ADMIN_TOKEN, cors = process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || 'https://reics550.github.io,http://localhost:8787,http://127.0.0.1:8787' } = {}) {
   // TRUST_PROXY=1 = trust exactly one proxy hop. Behind the Pinggy tunnel the server's socket peer is the local ssh tunnel and Pinggy
   // APPENDS the real client IP as the last X-Forwarded-For entry (verified 2026-11-28: a client-sent "8.8.8.8" arrives as "8.8.8.8, <real ip>").
   // Express then uses that rightmost entry, so client-forged entries are ignored. Do not raise this above 1 unless another trusted hop is added.
@@ -11,6 +11,22 @@ function createApp({ rewards, payer, arcade, geo, voucher, tournament, feedbackD
   const hits = new Map();
   setInterval(() => { const t = Date.now(); for (const [k, a] of hits) if (!a.length || t - a[a.length - 1] > 60000) hits.delete(k); }, 60000).unref(); // keys (ip+path) used to pile up forever
   app.use((req, res, next) => { const k = req.ip + req.path; const t = Date.now(); const a = (hits.get(k) || []).filter(x => t - x < 60000); a.push(t); hits.set(k, a); if (a.length > 30) return res.status(429).json({ ok: false, error: 'rate_limited' }); next(); });
+  // Do not acknowledge a player mutation until its state is durable on GitHub.
+  if (githubState && githubState.enabled) app.use((req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    const original = res.json.bind(res);
+    res.json = body => {
+      Promise.resolve().then(() => githubState.flush()).then(
+        () => original(body),
+        () => {
+          if (body && body.txHash) return original(body); // an on-chain payout already completed
+          res.status(503);
+          return original({ ok: false, error: 'state_backup_pending', message: 'The tournament server could not confirm persistent storage. Your latest changes will be retried.' });
+        });
+      return res;
+    };
+    next();
+  });
   app.get('/health', (req, res) => res.json({ ok: true, network, mode: rewards.cfg.mode, ...(arcade ? { arcade: arcade.address(), arcadeVersion: arcade.version || 4, tiers: (rewards.cfg.tiers || []).length, houseFeeBps: rewards.cfg.houseFeeBps ?? null, geo: geo ? geo.mode : 'off' } : {}), ...(tournament ? { mode: 'tournament', tournament: tournament.address, tournamentVersion: 6, pots: { daily: { entryDoge: '1', round: 'UTC day' }, weekly: { entryDoge: '5', round: 'UTC week' } }, tournamentHouseFeeBps: 500 } : {}) }));
   const geoCheck = req => geo ? geo.check(req) : Promise.resolve(null);
   const fail = (res, e) => res.status(e.code ? 400 : 500).json({ ok: false, error: e.code || 'server_error' });
@@ -75,17 +91,33 @@ function createApp({ rewards, payer, arcade, geo, voucher, tournament, feedbackD
     try { res.json({ ok: true, ...(await arcade.refund(String(req.body.runId))) }); } catch (e) { res.status(500).json({ ok: false, error: (e.shortMessage || e.message || '').slice(0, 160) }); } });
   // Player bug reports / feedback: POST /api/feedback (public, rate-limited) logs to DATA_DIR/bug-reports.json for Eric to review;
   // GET /api/admin/feedback (ADMIN_TOKEN) lists them. Reports are never applied automatically.
-  require('./feedback').mountFeedback(app, { admin, dataDir: feedbackDir, bountyChain });
+  require('./feedback').mountFeedback(app, { admin, dataDir: feedbackDir, bountyChain,
+    ...(githubState && githubState.enabled ? { onSave: githubState.scheduleSync, beforeBountySend: () => githubState.flush() } : {}) });
   app.post('/admin/mode', admin, (req, res) => { if (!['immediate', 'batch', 'manual'].includes(req.body?.mode)) return res.status(400).end(); rewards.setMode(req.body.mode); res.json({ mode: req.body.mode }); });
   return app;
 }
 
 if (require.main === module) {
+ (async () => {
   const netmod = require('./network');
   const net = netmod.loadNetwork(); // NETWORK=testnet|mainnet, default testnet
   netmod.assertNetworkReady(net); // mainnet: all values set + a prize wallet that is not the testnet key
   const backend = process.env.PAYOUT_BACKEND || 'l1'; // l1 (Dogecoin L1) | dogeos (DogeOS EVM)
   const DATA = netmod.dataDir(); // DATA_DIR (cloud volume, e.g. /data) or ./data; created if missing
+  const githubState = require('./github-state').createGitHubState({ deferCursorUpdates: true });
+  if (githubState.partiallyConfigured) throw new Error('set both STATE_GITHUB_TOKEN and STATE_GITHUB_REPO, or leave both unset');
+  if (githubState.enabled) {
+    if (!net.isTestnet) throw new Error('GitHub state persistence is only supported on testnet');
+    // Feedback and bounty records are stored locally in bug-reports.json and remotely in feedback.json.
+    const restored = await githubState.restoreFromGitHub(DATA, ['tournament-v6.json', 'feedback.json'], { localFeedbackFile: 'bug-reports.json' });
+    for (const [remote, local] of [['tournament-v6.json', 'tournament-v6.json'], ['feedback.json', 'bug-reports.json']]) {
+      const file = path.join(DATA, local);
+      if (!restored.includes(remote) && fs.existsSync(file)) githubState.scheduleSync(remote, fs.readFileSync(file, 'utf8'));
+    }
+    console.log('github state: restored ' + restored.length + ' state file(s)');
+  } else if (process.env.RENDER === 'true') {
+    console.error('WARNING: GitHub state persistence is disabled; Render local state is ephemeral');
+  }
   let w, payer, network, extra = {};
   if (backend === 'dogeos') {
     const d = require('./dogeos'); network = net.name;
@@ -106,8 +138,8 @@ if (require.main === module) {
   const arcade = !useArcade ? undefined : v5 ? require('./arcade-v5').createArcadeV5Chain({ net }) : require('./arcade').createArcadeChain();
   const voucher = arcade && v5 ? require('./voucher').createVoucherSigner({ keyFile: process.env.VOUCHER_SIGNER_PRIVATE_KEY ? undefined : netmod.voucherKeyPath(net), privateKey: process.env.VOUCHER_SIGNER_PRIVATE_KEY ? netmod.roleKey('voucher', net).privateKey : undefined, arcadeAddress: arcade.address(), nonceOf: p => arcade.voucherNonce(p), chainId: net.chainId }) : undefined;
   // v6 tournament pots (Daily 1 / Weekly 5 test DOGE) replace the v5 house-funded prize pool for the pay-to-play page. TOURNAMENT=0 disables.
-  const tournament = backend === 'dogeos' && net.isTestnet && process.env.TOURNAMENT !== '0' && require('fs').existsSync(require('path').join(__dirname, '..', 'v6', 'ops', 'tournament-v6-deployment.json')) ? require('./tournament').createTournament({ net, rewards }) : undefined;
-  const app = createApp({ rewards, payer, arcade, geo, voucher, tournament, network, feedbackDir: DATA });
+  const tournament = backend === 'dogeos' && net.isTestnet && process.env.TOURNAMENT !== '0' && require('fs').existsSync(require('path').join(__dirname, '..', 'v6', 'ops', 'tournament-v6-deployment.json')) ? require('./tournament').createTournament({ net, rewards, ...(githubState.enabled ? { onSave: githubState.scheduleSync } : {}) }) : undefined;
+  const app = createApp({ rewards, payer, arcade, geo, voucher, tournament, network, feedbackDir: DATA, githubState });
   if (tournament && process.env.FINALIZER !== '0') { setTimeout(() => tournament.finalizeDue(), 20000).unref(); setInterval(() => tournament.finalizeDue(), +(process.env.FINALIZE_INTERVAL_MS || 60000)).unref(); }
   // Legacy v5 sweep: while the v6 tournament is active the pay-to-play page no longer uses v5, so the 5-minute v5 sweepStale loop is OFF by
   // default (it shares the Resolver wallet). Opt back in with SWEEP=1. Without v6, the old default applies (on unless SWEEP=0). Never sends v5 txs when off.
@@ -121,8 +153,19 @@ if (require.main === module) {
   const port = +(process.env.PORT || 8787);
   const host = process.env.HOST || '0.0.0.0'; // cloud hosts route to the container's external interface
   const tag = net.isTestnet ? 'TESTNET' : 'MAINNET';
-  const server = app.listen(port, host, () => console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=v' + (arcade.version || 4) + ' ' + arcade.address() + (voucher ? ' voucherSigner=' + voucher.address : '') + ' geo=' + geo.mode + '/' + geo.lookup : ''}${tournament ? ' tournament=v6 ' + tournament.address : ''} ${v5 && arcade ? 'resolver=' + (arcade.contract.runner && arcade.contract.runner.address) + ' (old hot wallet ' + w.address + ' not used by v5)' : 'hot wallet=' + w.address}`));
-  installShutdown(server);
+  const server = app.listen(port, host, () => {
+    if (tournament && process.env.RENDER === 'true') tournament.syncEntries().catch(e => console.error(new Date().toISOString() + ' tournament: initial sync failed: ' + (e.shortMessage || e.message)));
+    console.log(`sheriff-rewards (${tag}, ${network}) on :${port} mode=${rewards.cfg.mode}${arcade ? ' arcade=v' + (arcade.version || 4) + ' ' + arcade.address() + (voucher ? ' voucherSigner=' + voucher.address : '') + ' geo=' + geo.mode + '/' + geo.lookup : ''}${tournament ? ' tournament=v6 ' + tournament.address : ''} ${v5 && arcade ? 'resolver=' + (arcade.contract.runner && arcade.contract.runner.address) + ' (old hot wallet ' + w.address + ' not used by v5)' : 'hot wallet=' + w.address}`);
+  });
+  installShutdown(server, { githubState });
+ })().catch(e => {
+   let message = String(e && e.message || 'startup failed');
+   for (const key of ['STATE_GITHUB_TOKEN', 'RESOLVER_PRIVATE_KEY', 'VOUCHER_SIGNER_PRIVATE_KEY', 'SESSION_SECRET', 'ADMIN_TOKEN']) {
+     if (process.env[key]) message = message.split(process.env[key]).join('[redacted]');
+   }
+   console.error(message);
+   process.exit(1);
+ });
 }
 // Replay guard for owner-proof nonces that forgets entries older than maxAgeMs (Map keeps insertion order: oldest first).
 function boundedNonceSet(maxAgeMs, maxSize = 50000) {
@@ -146,10 +189,41 @@ function corsFor(cors, origin) {
 }
 // Graceful shutdown (cloud deploys send SIGTERM): stop accepting connections, let in-flight requests finish, then exit.
 // State files are written atomically (temp + fsync + rename), so an interrupted deploy never leaves half-written JSON.
-function installShutdown(server, { timeoutMs = +(process.env.SHUTDOWN_TIMEOUT_MS || 10000), exit = code => process.exit(code), log = m => console.log(new Date().toISOString() + ' ' + m) } = {}) {
+function installShutdown(server, { timeoutMs = +(process.env.SHUTDOWN_TIMEOUT_MS || 10000), exit = code => process.exit(code), log = m => console.log(new Date().toISOString() + ' ' + m), githubState, flushTimeoutMs = 8000 } = {}) {
   let stopping = false;
   const stop = sig => {
     if (stopping) return; stopping = true; log(sig + ' received, shutting down');
+    if (githubState && githubState.enabled) {
+      let done = false;
+      const drainMs = Math.min(5000, Math.max(0, timeoutMs));
+      const finish = code => {
+        if (done) return; done = true;
+        clearTimeout(hard);
+        if (server.closeAllConnections) server.closeAllConnections();
+        log(code === 0 ? 'shutdown complete' : 'shutdown completed with unsynced GitHub state');
+        exit(code);
+      };
+      const hard = setTimeout(() => { log('shutdown timeout, forcing exit'); finish(1); }, drainMs + flushTimeoutMs + 1000);
+      hard.unref();
+      (async () => {
+        await new Promise(resolve => {
+          const drain = setTimeout(() => { log('shutdown request drain timeout'); resolve(); }, drainMs);
+          server.close(() => { clearTimeout(drain); resolve(); });
+          if (server.closeIdleConnections) server.closeIdleConnections();
+        });
+        let timer;
+        let ok = false;
+        try {
+          ok = await Promise.race([
+            githubState.flush({ includeDeferred: true }).then(() => true),
+            new Promise(resolve => { timer = setTimeout(() => { log('GitHub state flush timed out'); resolve(false); }, flushTimeoutMs); }),
+          ]);
+        } catch { log('GitHub state flush failed'); }
+        finally { clearTimeout(timer); }
+        finish(ok ? 0 : 1);
+      })();
+      return;
+    }
     const t = setTimeout(() => { log('shutdown timeout, forcing exit'); if (server.closeAllConnections) server.closeAllConnections(); exit(0); }, timeoutMs); t.unref();
     server.close(() => { clearTimeout(t); log('shutdown complete'); exit(0); });
     if (server.closeIdleConnections) server.closeIdleConnections();

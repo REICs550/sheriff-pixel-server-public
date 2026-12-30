@@ -25,9 +25,14 @@ The host needs this repo in a Git provider it can read. Pushing it anywhere is y
 4. Settings -> Networking -> Generate Domain to get the permanent `https://...up.railway.app` URL.
 
 ## Render
-1. New -> **Blueprint**, pick the repo. `render.yaml` creates the web service (Starter plan, always on), health check `/health`, and a 1 GB disk at `/data`.
-2. When asked, paste the 4 secrets (`sync: false` means they are never stored in git).
-3. The URL is `https://sheriff-pixel-tournament.onrender.com` (or similar).
+1. In the Render dashboard, open Account Settings -> Git Deployment Credentials -> Add credential -> GitHub. Grant access only to the private `REICs550/sheriff-pixel-server` repository. Keep the repository and container image private.
+2. New -> **Blueprint**, pick the repo. `render.yaml` creates a **Free** web service with health check `/health` and no disk. Confirm the plan is **Free**.
+3. When asked, paste the 4 server secrets plus STATE_GITHUB_TOKEN (`sync: false` means they are never stored in git). Reuse the existing `SESSION_SECRET` so in-progress session tokens remain valid.
+4. Use the URL shown by Render, such as `https://sheriff-pixel-tournament.onrender.com`.
+
+Free instances sleep after 15 minutes without inbound traffic and wake on the next request. The round finalizer pauses while asleep.
+Render local files are lost on sleep, restart, and redeploy. Tournament scores, finalized rounds, and bug reports/bounties are restored from the private repository's state-testnet branch before the server starts, and saved back whenever they change. Remote feedback.json maps to the server's local bug-reports.json.
+Set STATE_GITHUB_TOKEN in Render to a fine-grained GitHub token with Contents read and write access to only REICs550/sheriff-pixel-server. Never commit or log this token.
 
 ## Fly.io
 ```

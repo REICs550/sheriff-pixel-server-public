@@ -30,7 +30,7 @@ function computeScore({ orbs, bossDefeated, timeSec, hits, difficulty }) {
 const cmp = (a, b) => b.score - a.score || a.at - b.at || (a.player < b.player ? -1 : 1);
 
 const FINALIZE_GRACE_SEC = 300; // wait 5 min after roundEnd so runs started just before the round ended can still be submitted
-function createTournament({ net = netmod.loadNetwork(), rewards, provider, resolverSigner, voucherKeyFile, statePath, address, txQueue = require('./resolver-queue').sharedResolverQueue, finalizeGraceSec = FINALIZE_GRACE_SEC, log = m => console.log(new Date().toISOString() + ' tournament: ' + m), now = () => Date.now() } = {}) {
+function createTournament({ onSave, net = netmod.loadNetwork(), rewards, provider, resolverSigner, voucherKeyFile, statePath, address, txQueue = require('./resolver-queue').sharedResolverQueue, finalizeGraceSec = FINALIZE_GRACE_SEC, log = m => console.log(new Date().toISOString() + ' tournament: ' + m), now = () => Date.now() } = {}) {
   provider ||= new ethers.JsonRpcProvider(net.rpcUrl || d.RPC);
   address ||= process.env.TOURNAMENT_ADDRESS || DEPLOY().address;
   const abi = ART().abi;
@@ -42,7 +42,7 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
   statePath ||= path.join(netmod.dataDir(), 'tournament-v6.json'); // DATA_DIR or ./data
   let st = { entries: {}, rounds: {}, vouchers: {}, finalized: {} };
   if (fs.existsSync(statePath)) { try { st = { ...st, ...JSON.parse(fs.readFileSync(statePath, 'utf8')) }; } catch (e) { const bad = statePath + '.corrupt-' + Date.now(); fs.renameSync(statePath, bad); log('state unreadable, moved to ' + bad); } }
-  const persist = () => { const tmp = statePath + '.tmp-' + process.pid; const fd = fs.openSync(tmp, 'w'); try { fs.writeSync(fd, JSON.stringify(st)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } fs.renameSync(tmp, statePath); };
+  const persist = () => { const tmp = statePath + '.tmp-' + process.pid; const json = JSON.stringify(st); const fd = fs.openSync(tmp, 'w'); try { fs.writeFileSync(fd, json); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } fs.renameSync(tmp, statePath); if (onSave) onSave('tournament-v6.json', json); };
   const rk = (p, r) => p + ':' + r;
   const roundOf = (p, r) => (st.rounds[rk(p, r)] ||= { potType: p, roundId: r, players: {}, entries: 0 });
   const chainNow = async () => (await provider.getBlock('latest')).timestamp;
@@ -206,7 +206,10 @@ function createTournament({ net = netmod.loadNetwork(), rewards, provider, resol
 
   async function finish(body) {
     const p = rewards.verifyToken(body.token); if (!p.entryId || p.tournament !== 6) throw err('not_tournament_token');
+    // A restart on ephemeral storage can erase the entry index while a paid run is in progress.
+    if (!st.entries[p.entryId]) await syncEntries();
     const e = st.entries[p.entryId]; if (!e) throw err('entry_not_found');
+    if (!e.startedAt && p.iat) e.startedAt = p.iat;
     if (e.finished) throw err('entry_finished');
     const boss = body.bossDefeated === true, died = body.died === true, quit = body.quit === true;
     let orbs = body.orbs, hits = body.hits;

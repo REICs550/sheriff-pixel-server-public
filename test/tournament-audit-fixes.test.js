@@ -219,3 +219,22 @@ test('Pages play-dapp.html embeds tournament-client.js exactly, and no dead Ping
   const api = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'sheriff-pixel-pages', 'rewards-api.json'), 'utf8'));
   assert.equal(api.api, 'https://sheriff-pixel-tournament.fly.dev');
 });
+
+test('finish rebuilds a missing entry after an ephemeral restart', async () => {
+  const c = await deploy(); const { T, rewards } = server(c);
+  const p = players[2]; const v = await voucherFor(T, p); const paid = await payEntry(c, p, v);
+  const s = await T.start({ player: p.address, entryId: paid.entryId, txHash: paid.txHash, ageConfirmed: true, termsVersion: 'T1' }, null);
+  const fresh = path.join(tmp, 'restarted-' + Date.now() + '.json');
+  fs.writeFileSync(fresh, JSON.stringify({ entries: {}, rounds: {}, vouchers: {}, finalized: {}, lastBlock: 1 }));
+  const vk = path.join(tmp, 'restarted-voucher.json'); fs.writeFileSync(vk, JSON.stringify({ privateKey: voucherSigner.privateKey }));
+  const restarted = createTournament({ net, rewards, provider: P, resolverSigner: resolver, voucherKeyFile: vk, statePath: fresh, address: c.target, log: () => {}, txQueue: createResolverQueue() });
+  const f = await restarted.finish({ token: s.token, orbs: 3, hits: 0, timeMs: 0, bossDefeated: false, died: true }).catch(e => e);
+  if (f && f.code === 'time_mismatch') {
+    await sleep(1100);
+    const retry = await restarted.finish({ token: s.token, orbs: 3, hits: 0, timeMs: 0, bossDefeated: false, died: true });
+    assert.equal(retry.score, 300);
+  } else {
+    assert.equal(f.score, 300, f && (f.stack || f.message));
+  }
+  assert.equal(restarted.state().entries[paid.entryId].startedAt, s.serverStart);
+});

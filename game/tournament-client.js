@@ -7,7 +7,7 @@
   const q = new URLSearchParams(location.search);
   let API = (q.get('rewards') || window.REWARDS_API || (location.protocol.startsWith('http') ? location.origin : 'http://localhost:8787')).replace(/\/$/, '');
   const API_SOURCES = (window.REWARDS_API_SOURCES || (window.REWARDS_API_JSON ? [window.REWARDS_API_JSON] : [])).filter(Boolean);
-  const getJson = u => fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Date.now() + Math.random().toString(36).slice(2, 6), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
+  const getJson = u => { const c = new AbortController(); const timer = setTimeout(() => c.abort(), 5000); return fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Date.now() + Math.random().toString(36).slice(2, 6), { cache: 'no-store', signal: c.signal }).then(r => r.ok ? r.json() : null).catch(() => null).finally(() => clearTimeout(timer)); }
   const refreshApi = () => (API_SOURCES.length && !q.get('rewards')) ? Promise.all(API_SOURCES.map(getJson)).then(list => {
     const best = list.filter(j => j && /^https:\/\//.test(j.api)).sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))[0];
     if (best) { API = best.api.replace(/\/$/, ''); if (window.SheriffRewards) window.SheriffRewards.api = API; }
@@ -174,16 +174,103 @@
     say('🔒 Wallet check: sign the message in your wallet to prove it\'s yours. Free — no transaction.');
     return OP.prove({ request: a => eth.request(a), verifyMessage: E.verifyMessage, account, action: 'enter', runId: null, expectedPlayer: account });
   }
-  const post = (p, body) => apiReady.then(() => fetch(API + p, { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify(body) })).then(r => r.json());
+  // --- Render cold starts: retry read-only requests; never repeat wallet payments ---
+  const WAKE_TIMEOUT_MS = 120000, WAKE_RETRY_MS = 3000;
+  const wakeSleep = ms => new Promise(r => setTimeout(r, ms));
+  let waking = false, lastServerOk = 0, wakeInflight = null;
+  function setWaking(on) {
+    waking = on;
+    let b = document.getElementById('dwwaking');
+    if (on && document.body) {
+      if (!b) {
+        b = document.createElement('div'); b.id = 'dwwaking'; b.setAttribute('role', 'status'); b.setAttribute('aria-live', 'polite');
+        b.style.cssText = 'position:fixed;top:48px;left:50%;transform:translateX(-50%);z-index:45;width:max-content;max-width:90vw;background:#2a1a22;color:#ffe29a;border:2px solid #ffd23f;border-radius:8px;padding:10px 14px;font:bold 13px "Courier New",monospace;text-align:center;pointer-events:none';
+        b.textContent = 'Waking up tournament server… This can take up to a minute. Retrying automatically…';
+        document.body.appendChild(b);
+      }
+    } else if (!on && b) b.remove();
+    if (typeof renderPots === 'function' && document.getElementById('dwpots')) renderPots();
+  }
+  async function timedJson(url, opts = {}, timeout = 65000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const r = await fetch(url, { ...opts, signal: controller.signal });
+      const text = await r.text();
+      let j = null; try { j = JSON.parse(text); } catch {}
+      if (!j || typeof j !== 'object' || [502, 503, 504].includes(r.status)) {
+        const e = new Error('Tournament server temporarily unavailable'); e.transient = r.ok || [502, 503, 504].includes(r.status); e.status = r.status; throw e;
+      }
+      return { r, j };
+    } finally { clearTimeout(timer); }
+  }
+  const isTransient = e => !!e && (e.transient !== false) && (e.transient === true || e.name === 'TypeError' || e.name === 'AbortError');
+  function wakeServer() {
+    if (wakeInflight) return wakeInflight;
+    wakeInflight = (async () => {
+      const deadline = Date.now() + WAKE_TIMEOUT_MS;
+      const timer = setTimeout(() => setWaking(true), 1500);
+      try {
+        await apiReady;
+        while (Date.now() < deadline) {
+          try {
+            const { r, j } = await timedJson(API + '/health', { cache: 'no-store' }, Math.min(65000, Math.max(1000, deadline - Date.now())));
+            if (r.ok && j.ok) { lastServerOk = Date.now(); return true; }
+            if (r.status < 500 && r.status !== 429 && r.status !== 408) return false;
+          } catch {}
+          setWaking(true);
+          if (Date.now() + WAKE_RETRY_MS >= deadline) break;
+          await wakeSleep(WAKE_RETRY_MS);
+        }
+        return false;
+      } finally { clearTimeout(timer); setWaking(false); wakeInflight = null; }
+    })();
+    return wakeInflight;
+  }
+
+  const post = async (p, body) => {
+    await apiReady;
+    if (tOffline || !lastServerOk || Date.now() - lastServerOk > 10 * 60 * 1000) {
+      if (!(await wakeServer())) throw new Error('unreachable');
+    }
+    const send = () => timedJson(API + p, { method: 'POST', headers: { 'content-type': 'application/json', 'X-Pinggy-No-Screen': '1' }, body: JSON.stringify(body) });
+    try {
+      const { j } = await send(); lastServerOk = Date.now(); return j;
+    } catch (e) {
+      if (!isTransient(e)) throw e;
+      lastServerOk = 0;
+      // Only restarting an existing paid entry is safe to repeat automatically.
+      // Voucher requests are not replayed here; existing start/finish loops retain their paid entry.
+      if (p === '/api/tournament/start' && await wakeServer()) {
+        const { j } = await send(); lastServerOk = Date.now(); return j;
+      }
+      throw e;
+    }
+  };
 
   // --- tournament data ---
   let tInflight = null;
   function loadT() {
     if (tInflight) return tInflight;
     tInflight = (async () => {
-      try { await apiReady; const j = await fetch(API + '/api/tournaments' + (account ? '?wallet=' + account : ''), { headers: { 'X-Pinggy-No-Screen': '1' } }).then(r => r.json());
-        if (j && j.ok) { T = j; tOffline = false; if (j.contract) T.contract = j.contract; T._skew = Math.floor(Date.now() / 1000) - Number(T.chainNow); } else tOffline = true; }
-      catch { tOffline = true; }
+      const deadline = Date.now() + WAKE_TIMEOUT_MS;
+      const timer = setTimeout(() => setWaking(true), 1500);
+      try {
+        await apiReady;
+        let loaded = false;
+        while (Date.now() < deadline) {
+          try {
+            const { r, j } = await timedJson(API + '/api/tournaments' + (account ? '?wallet=' + account : ''), { headers: { 'X-Pinggy-No-Screen': '1' }, cache: 'no-store' }, Math.min(65000, Math.max(1000, deadline - Date.now())));
+            if (r.ok && j.ok) { T = j; tOffline = false; lastServerOk = Date.now(); if (j.contract) T.contract = j.contract; T._skew = Math.floor(Date.now() / 1000) - Number(T.chainNow); loaded = true; break; }
+            if (r.status < 500 && r.status !== 429 && r.status !== 408) break;
+          } catch (e) { if (!isTransient(e)) break; }
+          setWaking(true);
+          if (Date.now() + WAKE_RETRY_MS >= deadline) break;
+          await wakeSleep(WAKE_RETRY_MS);
+        }
+        if (!loaded) { tOffline = true; lastServerOk = 0; }
+      } catch { tOffline = true; lastServerOk = 0; }
+      finally { clearTimeout(timer); setWaking(false); }
       renderPots(); renderClaim();
     })();
     return tInflight.finally(() => { tInflight = null; });
@@ -205,6 +292,7 @@
   function renderPots() {
     const el = $('dwpots'); if (!el) return;
     if (run) { el.innerHTML = ''; return; }
+    if (waking && !run) { el.innerHTML = '<div class="pot" id="dwwaking-lobby"><b>Waking up tournament server…</b><br><small>This can take up to a minute. The pots will load automatically.</small></div>'; return; }
     if (!T) { el.innerHTML = tOffline ? '<div class="pot" id="dwtoffline"><b style="color:#ff9e9e">Tournament server offline</b><br><small>Can\'t load the pots right now.</small><br><button id="dwtrefresh">Refresh</button></div>' : '<small>Loading tournament pots…</small>'; return; }
     const p = T.pots[tab] || T.pots[0];
     let h = '<div class="tabs"><button id="dwtab0" class="' + (tab === 0 ? 'sel' : '') + '">Daily Pot · 1 ' + COIN + '</button><button id="dwtab1" class="' + (tab === 1 ? 'sel' : '') + '">Weekly Pot · 5 ' + COIN + '</button></div>';

@@ -4,14 +4,10 @@ services:
     name: sheriff-pixel-tournament
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter            # always-on (free instances sleep, which would stop the round finalizer)
+    plan: free               # free instances sleep after 15 min
     region: ohio             # closest Render region to Texas
     healthCheckPath: /health
-    numInstances: 1          # single writer for the JSON state on the disk
-    disk:
-      name: sheriff-data
-      mountPath: /data
-      sizeGB: 1
+    numInstances: 1          # single writer for the ephemeral JSON state
     envVars:
       - key: NODE_ENV
         value: production
@@ -23,6 +19,12 @@ services:
         value: immediate
       - key: DATA_DIR
         value: /data
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "10000"
+      - key: SWEEP
+        value: "0"
       - key: TRUST_PROXY
         value: "1"
       - key: SERVE_GAME
@@ -36,4 +38,10 @@ services:
       - key: SESSION_SECRET
         sync: false
       - key: ADMIN_TOKEN
+        sync: false
+      - key: STATE_GITHUB_REPO
+        value: REICs550/sheriff-pixel-server
+      - key: STATE_GITHUB_BRANCH
+        value: state-testnet
+      - key: STATE_GITHUB_TOKEN
         sync: false

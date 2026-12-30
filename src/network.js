@@ -241,10 +241,28 @@ function roleKey(role, net = loadNetwork()) {
   return { privateKey: k, source: 'file' };
 }
 /** Where runtime state lives. DATA_DIR (e.g. /data on a cloud volume) or ./data. Created if missing. */
+const renderDataFallbacks = new Map();
 function dataDir() {
   const d = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'data');
-  fs.mkdirSync(d, { recursive: true });
-  return d;
+  const allowFallback = process.env.RENDER === 'true' && (process.env.NETWORK || 'testnet') === 'testnet';
+  if (!allowFallback) { fs.mkdirSync(d, { recursive: true }); return d; }
+  if (renderDataFallbacks.has(d)) return renderDataFallbacks.get(d);
+  try {
+    fs.mkdirSync(d, { recursive: true });
+    fs.accessSync(d, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+    return d;
+  } catch (e) {
+    if (!['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ENOTDIR'].includes(e.code)) throw e;
+    const fallback = '/tmp/sheriff-data';
+    if (d === fallback) throw e;
+    fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
+    const info = fs.lstatSync(fallback);
+    if (!info.isDirectory() || info.isSymbolicLink() || (process.getuid && info.uid !== process.getuid())) throw new Error('unsafe fallback data directory: ' + fallback);
+    fs.accessSync(fallback, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+    renderDataFallbacks.set(d, fallback);
+    console.warn('Render testnet: ' + d + ' is not writable (' + e.code + '); using ephemeral ' + fallback);
+    return fallback;
+  }
 }
 
 function real(p) {

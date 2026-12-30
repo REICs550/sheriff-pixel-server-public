@@ -50,7 +50,7 @@ function validate(b) {
   return { entry: { category, message, page, wallet, contact, clientInfo: cleanInfo(b.clientInfo) } };
 }
 
-function createFeedbackStore({ dataDir, now = () => Date.now() } = {}) {
+function createFeedbackStore({ onSave, dataDir, now = () => Date.now() } = {}) {
   const dir = dataDir || require('./network').dataDir();
   const file = path.join(dir, 'bug-reports.json');
   const read = () => {
@@ -62,8 +62,10 @@ function createFeedbackStore({ dataDir, now = () => Date.now() } = {}) {
   const write = list => { // atomic: temp + fsync + rename
     fs.mkdirSync(dir, { recursive: true });
     const tmp = file + '.tmp-' + process.pid;
-    const fd = fs.openSync(tmp, 'w'); try { fs.writeSync(fd, JSON.stringify(list, null, 2) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    const json = JSON.stringify(list, null, 2) + '\n';
+    const fd = fs.openSync(tmp, 'w'); try { fs.writeFileSync(fd, json); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
+    if (onSave) onSave('feedback.json', json);
   };
   const add = entry => {
     const rec = { id: 'fb_' + now().toString(36) + crypto.randomBytes(3).toString('hex'), createdAt: new Date(now()).toISOString(), status: 'pending_review', ...entry };
@@ -204,9 +206,9 @@ function createDefaultBountyChain() {
   };
 }
 
-function mountFeedback(app, { admin, dataDir, store, limiter, bodyLimit = BODY_MAX, bountyChain, now = () => Date.now() } = {}) {
+function mountFeedback(app, { onSave, beforeBountySend, admin, dataDir, store, limiter, bodyLimit = BODY_MAX, bountyChain, now = () => Date.now() } = {}) {
   const express = require('express');
-  const st = store || createFeedbackStore({ dataDir });
+  const st = store || createFeedbackStore({ dataDir, onSave });
   const lim = limiter || createLimiter();
   app.post('/api/feedback', (req, res, next) => {
     const len = +req.get('content-length') || 0;
@@ -364,6 +366,14 @@ function mountFeedback(app, { admin, dataDir, store, limiter, bodyLimit = BODY_M
         next.bounty = { status: 'sending', amountDoge, wallet, startedAt: new Date(now()).toISOString() };
         return next;
       });
+
+      if (beforeBountySend) {
+        try { await beforeBountySend(); }
+        catch {
+          st.update(id, () => rec0);
+          return res.status(503).json({ ok: false, error: 'state_backup_pending', message: 'Bounty was not sent because its record could not be saved to GitHub. Please retry.' });
+        }
+      }
 
       let sent;
       try {
