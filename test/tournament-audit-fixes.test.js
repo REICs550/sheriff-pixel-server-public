@@ -217,7 +217,7 @@ test('Pages play-dapp.html embeds tournament-client.js exactly, and no dead Ping
   assert.equal(pages[s0 + client.length - 1], '})();');
   assert.ok(!pages.join('\n').includes('pinggy.net'));
   const api = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'sheriff-pixel-pages', 'rewards-api.json'), 'utf8'));
-  assert.equal(api.api, 'https://sheriff-pixel-tournament.fly.dev');
+  assert.equal(api.api, 'https://sheriff-pixel-tournament.onrender.com');
 });
 
 test('finish rebuilds a missing entry after an ephemeral restart', async () => {
